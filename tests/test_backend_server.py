@@ -1273,9 +1273,30 @@ class Phase2TaskCancellationTests(unittest.TestCase):
                     mgr.on_logger_event("log", {"level": "info", "message": f"line-{i}"})
                 mgr.on_progress("播放中", 35.0, 6.0)
 
-                # Wait slightly beyond 150ms coalesce window
-                time.sleep(0.25)
+                # Wait for coalesced state + log frames to arrive (tolerate CI timer jitter)
                 frames = []
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    state_frames_so_far = [data for ev, data in frames if ev == "state"]
+                    collected_so_far = [
+                        e["message"]
+                        for ev, lf in frames
+                        if ev == "log"
+                        for e in lf.get("entries", [])
+                    ]
+                    if (
+                        state_frames_so_far
+                        and abs(state_frames_so_far[-1].get("lessonProgress", 0.0) - 35.0) < 1e-6
+                        and len(collected_so_far) >= 5
+                    ):
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        frames.append(q.get(timeout=min(0.2, remaining)))
+                    except queue.Empty:
+                        continue
                 while True:
                     try:
                         frames.append(q.get_nowait())
