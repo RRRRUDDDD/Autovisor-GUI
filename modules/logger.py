@@ -19,6 +19,29 @@ _DAY = 86400
 _FLUSH_LEVELS = frozenset({"WARN", "ERROR", "EVENT"})
 
 
+def _stdout_supports_ansi() -> bool:
+    """仅在标准输出为交互终端且未设置 NO_COLOR 时启用 ANSI 颜色与 \r 覆盖。"""
+    if os.environ.get("NO_COLOR", "").strip():
+        return False
+    stream = sys.stdout
+    isatty = getattr(stream, "isatty", None)
+    try:
+        return bool(stream is not None and callable(isatty) and isatty())
+    except Exception:
+        return False
+
+
+def _format_console_line(level: str, color_code: str, safe: str, shift: bool) -> str:
+    if _stdout_supports_ansi():
+        prefix = (
+            f"\r\n\033[{color_code}m[{level}]\033[0m"
+            if shift
+            else f"\r\033[{color_code}m[{level}]\033[0m"
+        )
+        return f"{prefix} {safe}".ljust(50)
+    return f"[{level}] {safe}"
+
+
 # 单例模式日志器
 class Logger:
     MAX_LOG_FILES = 200
@@ -475,31 +498,19 @@ class Logger:
 
     def info(self, msg, shift=False):
         safe = redact_sensitive(msg)
-        if shift:
-            text = f"\r\n\033[32m[INFO]\033[0m {safe}"
-        else:
-            text = f"\r\033[32m[INFO]\033[0m {safe}"
-        print(text.ljust(50))
+        print(_format_console_line("INFO", "32", safe, shift))
         self.write_log(f"{safe}\n", level="INFO", redacted=True)
         self._emit("log", level="info", message=safe)
 
     def warn(self, msg, shift=False):
         safe = redact_sensitive(msg)
-        if shift:
-            text = f"\r\n\033[33m[WARN]\033[0m {safe}"
-        else:
-            text = f"\r\033[33m[WARN]\033[0m {safe}"
-        print(text.ljust(50))
+        print(_format_console_line("WARN", "33", safe, shift))
         self.write_log(f"{safe}\n", level="WARN", redacted=True)
         self._emit("log", level="warning", message=safe)
 
     def error(self, msg, shift=False, with_context=True):
         safe = redact_sensitive(msg)
-        if shift:
-            text = f"\r\n\033[31m[ERROR]\033[0m {safe}"
-        else:
-            text = f"\r\033[31m[ERROR]\033[0m {safe}"
-        print(text.ljust(50))
+        print(_format_console_line("ERROR", "31", safe, shift))
         self.write_log(f"{safe}\n", level="ERROR", redacted=True)
         if with_context:
             state = self.context_text()
