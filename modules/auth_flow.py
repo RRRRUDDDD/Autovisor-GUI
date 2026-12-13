@@ -338,11 +338,17 @@ async def auto_login(
             await perform_password_login(page, config.username, config.password)
             log.info("已自动填写账号密码并提交登录表单.")
             login_submitted = True
-        except TimeoutError:
+        except TimeoutError as exc:
             if is_login_page(page.url):
-                log.warn("未找到自动登录控件,请在浏览器中手动完成登录.", shift=True)
-                log.event("自动登录", 方式="手动", 原因="未找到登录控件")
-                log.event("人工介入", 状态="需要", 原因="未找到自动登录控件,请在浏览器中手动完成登录.")
+                detail = " ".join(str(exc).split())[:240]
+                reason = (
+                    f"未找到自动登录控件({detail}),请在浏览器中手动完成登录."
+                    if detail
+                    else "未找到自动登录控件,请在浏览器中手动完成登录."
+                )
+                log.warn(reason, shift=True)
+                log.event("自动登录", 方式="手动", 原因="未找到登录控件", 详情=detail)
+                log.event("人工介入", 状态="需要", 原因=reason)
         except Exception as exc:
             if is_login_page(page.url):
                 log.log_exception("自动填写登录表单失败, 请在浏览器中手动完成登录.", exc)

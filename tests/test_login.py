@@ -56,7 +56,7 @@ class _FakeElement:
             raise err
         self.value = value
 
-    async def click(self):
+    async def click(self, timeout=None):
         self.clicked = True
 
 
