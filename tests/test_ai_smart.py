@@ -75,6 +75,55 @@ class AiSmartTests(unittest.TestCase):
         self.assertEqual(targets[1].label, "导热基本定律及稳态导热 / 导热微分方程及定解条件 / 导热微分方程")
         self.assertEqual(incomplete_targets(outline), [targets[1]])
 
+    def test_accepts_flat_outline_without_knowledge_units(self):
+        # 部分 AI 智慧课把知识点直接挂在模块下, 没有「知识单元」分组
+        outline = {
+            "modules": [
+                {
+                    "title": "导论",
+                    "units": [
+                        {
+                            "title": "",
+                            "items": [
+                                {
+                                    "title": "习近平新时代中国特色社会主义思想是如何创立的",
+                                    "progress": "0% 掌握度 学习进度 20%",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ]
+        }
+        targets = build_targets(outline)
+        self.assertEqual(len(targets), 1)
+        self.assertEqual(targets[0].unit, "")
+        self.assertEqual(targets[0].label, "导论 / 习近平新时代中国特色社会主义思想是如何创立的")
+        self.assertEqual(targets[0].progress, 20)
+
+
+class AiSmartRequiredSectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_required_section_means_no_required_resources(self):
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+        from modules.ai_smart import get_required_section, list_required_resources
+
+        page = Mock()
+        page.wait_for_selector = AsyncMock(side_effect=PlaywrightTimeoutError("no panel"))
+        self.assertIsNone(await get_required_section(page))
+        self.assertEqual(await list_required_resources(page), [])
+
+    async def test_section_without_required_title_means_no_required_resources(self):
+        from modules.ai_smart import get_required_section, list_required_resources
+
+        section = Mock()
+        section.locator.return_value.first.text_content = AsyncMock(return_value="选学资源")
+        page = Mock()
+        page.wait_for_selector = AsyncMock()
+        page.locator.return_value = Mock(count=AsyncMock(return_value=1), nth=Mock(return_value=section))
+        self.assertIsNone(await get_required_section(page))
+        self.assertEqual(await list_required_resources(page), [])
+
 
 class AiSmartReviewModeTests(unittest.IsolatedAsyncioTestCase):
     async def test_review_mode_replays_completed_videos_skips_docs_and_loops_until_limit(self):
