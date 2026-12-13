@@ -46,6 +46,12 @@ SLIDER_APPEAR_SELECTOR = (
 GAP_BIAS_PX = 16
 YIDUN_PIECE_OFFSET_LIMIT_PX = 80.0
 MAX_ATTEMPTS = 4
+# 易盾判定失败后会立刻换一张拼图, 换图瞬间背景图会短暂不可见;
+# 只有持续消失这么久才算真正通过, 否则会把失败误判为成功而放弃后续重试。
+YIDUN_VERIFY_SETTLE_MS = 1200
+# 成功时弹窗通常在拖动后 2~3 秒才关闭, 留足观察窗口。
+YIDUN_VERIFY_TIMEOUT_MS = 6000
+YIDUN_ERROR_CLASS = "yidun--error"
 
 logger = Logger()
 
@@ -232,13 +238,48 @@ async def _visible_tip(target) -> str:
         return ""
 
 
-async def _wait_verify_result(target, timeout_ms: int = 3500) -> bool:
+async def _root_error_state(target) -> bool:
+    """易盾校验失败时根节点会带 yidun--error, 用它快速判定失败。"""
+    try:
+        roots = target.locator(".yidun")
+        for index in range(await roots.count()):
+            root = roots.nth(index)
+            if YIDUN_ERROR_CLASS not in (await root.get_attribute("class") or ""):
+                continue
+            if await root.is_visible():
+                return True
+    except Exception:
+        return False
+    return False
+
+
+async def _wait_verify_result(
+    target,
+    timeout_ms: int = YIDUN_VERIFY_TIMEOUT_MS,
+    settle_ms: int = YIDUN_VERIFY_SETTLE_MS,
+) -> bool:
+    """等待易盾校验结果。
+
+    只有拼图持续消失 ``settle_ms`` 才算通过: 易盾判定失败后会立刻刷新换图,
+    换图瞬间背景图会短暂不可见, 直接以"不可见=通过"会误判成功并放弃重试。
+    ``yidun--error`` 根节点或失败提示文案出现时立即判定失败。
+    """
     deadline = time.monotonic() + timeout_ms / 1000
+    settle_seconds = max(0.0, settle_ms / 1000)
+    vanished_at = None
     while time.monotonic() < deadline:
-        if not await _puzzle_visible(target):
-            return True
-        if is_failure_tip(await _visible_tip(target)):
+        if await _root_error_state(target):
             return False
+        if not await _puzzle_visible(target):
+            now = time.monotonic()
+            if vanished_at is None:
+                vanished_at = now
+            elif now - vanished_at >= settle_seconds:
+                return True
+        else:
+            vanished_at = None
+            if is_failure_tip(await _visible_tip(target)):
+                return False
         await asyncio.sleep(0.15)
     return False
 
@@ -506,10 +547,6 @@ async def solve_yidun(
                 await move_slider(target, base_distance, bias)
             if await _wait_verify_result(target):
                 logger.info("滑块验证已成功通过.")
-                logger.event("滑块验证", 结果="通过", 尝试=attempt, 缺口=f"{gap_x:.1f}px")
-                return True
-            if not await _puzzle_visible(target):
-                logger.info("滑块验证已通过.")
                 logger.event("滑块验证", 结果="通过", 尝试=attempt, 缺口=f"{gap_x:.1f}px")
                 return True
             logger.warn(f"第{attempt}次滑块验证未通过,正在刷新拼图...")

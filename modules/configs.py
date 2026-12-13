@@ -43,6 +43,7 @@ class Config:
         self.enableDebugLog = False
         self.reviewMode = False
         self.skip_ai_free_exam = True
+        self.login_timeout_seconds = None
         if config_path:
             self._config = configparser.ConfigParser()
             # 用户常量
@@ -311,6 +312,11 @@ class Config:
             self.qr_unicode = True
         if getattr(args, "qr_save_dir", None):
             self.qr_save_dir = str(args.qr_save_dir).strip()
+        if getattr(args, "login_timeout", None) is not None:
+            login_timeout = float(args.login_timeout)
+            if login_timeout < 0:
+                raise ConfigError("命令行参数 --login-timeout 不能为负数")
+            self.login_timeout_seconds = login_timeout
 
     @property
     def limitMaxTime(self) -> float:

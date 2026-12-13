@@ -183,5 +183,119 @@ class PasswordLoginFlowTests(unittest.IsolatedAsyncioTestCase):
             await wait_for_login_page_settled(page)
 
 
+class AuthFlowTimeoutAndDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_report_login_error_later_waits_for_captcha_task(self):
+        import asyncio
+        from modules import auth_flow
+
+        class _FakeLog:
+            def __init__(self):
+                self.warns = []
+
+            def warn(self, msg, **_kw):
+                self.warns.append(msg)
+
+        class _FakeLoginPage:
+            url = "https://login.zhihuishu.com/?origin=zhs"
+
+            async def wait_for_timeout(self, _ms):
+                return None
+
+        fake_log = _FakeLog()
+        captcha_done = False
+
+        async def _fake_captcha():
+            nonlocal captcha_done
+            await asyncio.sleep(0)
+            captcha_done = True
+            return True
+
+        task = asyncio.create_task(_fake_captcha())
+        with (
+            mock.patch.object(auth_flow, "_get_logger", return_value=fake_log),
+            mock.patch.object(auth_flow, "captcha_visible", new=mock.AsyncMock(return_value=False)),
+            mock.patch.object(
+                auth_flow, "describe_login_error", new=mock.AsyncMock(return_value="账号或密码错误")
+            ),
+        ):
+            await auth_flow.report_login_error_later(_FakeLoginPage(), captcha_task=task)
+
+        self.assertTrue(captcha_done)
+        self.assertTrue(any("账号或密码错误" in msg for msg in fake_log.warns))
+
+    async def test_auto_login_raises_timeout_with_diagnostics_and_screenshot(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from modules import auth_flow
+
+        class _FakeLog:
+            def __init__(self, filename):
+                self.filename = filename
+                self.errors = []
+                self.events = []
+
+            def info(self, *_a, **_kw):
+                pass
+
+            def warn(self, msg, **_kw):
+                self.errors.append(msg)
+
+            def error(self, msg, **_kw):
+                self.errors.append(msg)
+
+            def event(self, name, **fields):
+                self.events.append((name, fields))
+
+        class _FakeTimeoutPage:
+            url = "https://login.zhihuishu.com/?origin=zhs"
+
+            async def screenshot(self, path, full_page=False):
+                Path(path).write_bytes(b"png")
+
+            async def wait_for_timeout(self, _ms):
+                return None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_log = _FakeLog(os.path.join(tmp, "LogTest.txt"))
+            cfg = SimpleNamespace(
+                login_url="https://passport.zhihuishu.com/login",
+                username="u",
+                password="p",
+                enableAutoCaptcha=False,
+                login_timeout_seconds=1.5,
+            )
+            with (
+                mock.patch.object(auth_flow, "_get_logger", return_value=fake_log),
+                mock.patch.object(auth_flow, "perform_password_login", new=mock.AsyncMock()),
+                mock.patch.object(auth_flow, "wait_for_login_complete", side_effect=PlaywrightTimeoutError("timeout")),
+                mock.patch.object(auth_flow, "describe_login_error", new=mock.AsyncMock(return_value="请先完成短信验证")),
+                mock.patch("modules.slider.describe_unsupported_mode", new=mock.AsyncMock(return_value="短信验证")),
+            ):
+                with self.assertRaises(PlaywrightTimeoutError) as ctx_err:
+                    await auth_flow.auto_login(object(), _FakeTimeoutPage(), cfg)
+
+            msg = str(ctx_err.exception)
+            self.assertIn("等待登录超时(1.5s)", msg)
+            self.assertIn("请先完成短信验证", msg)
+            self.assertIn("短信验证", msg)
+            shots = [f for f in os.listdir(tmp) if f.startswith("login_timeout_") and f.endswith(".png")]
+            self.assertEqual(len(shots), 1)
+            self.assertTrue(any(name == "登录超时" for name, _ in fake_log.events))
+
+
+class LoginTimeoutConfigTests(unittest.TestCase):
+    def test_apply_cli_overrides_sets_and_validates_login_timeout(self):
+        from types import SimpleNamespace
+        from modules.configs import Config, ConfigError
+
+        cfg = Config()
+        cfg.apply_cli_overrides(SimpleNamespace(login_timeout=90))
+        self.assertEqual(cfg.login_timeout_seconds, 90.0)
+        with self.assertRaises(ConfigError):
+            cfg.apply_cli_overrides(SimpleNamespace(login_timeout=-1))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import getpass
+import os
 import re
 import sys
 import time
@@ -30,9 +31,23 @@ from modules.zhs_api import SessionStatus, ZhsApiClient
 
 # 运行期间周期性落盘 Cookies 的间隔(秒): 服务器中途续期后, 崩溃/断电也不丢凭证
 COOKIE_SYNC_INTERVAL_SECONDS = 300
+# 安全验证弹窗守护: 首轮滑块任务结束后弹窗仍在/再次出现时自动续跑,
+# 轮次用尽立即失败并保留诊断截图, 不再干等到登录超时才退出。
+CAPTCHA_GUARD_POLL_SECONDS = 0.8
+CAPTCHA_GUARD_MAX_ROUNDS = 2
+CAPTCHA_GUARD_ROUND_TIMEOUT_SECONDS = 45.0
+CAPTCHA_GUARD_APPEAR_TIMEOUT_MS = 8_000
 
 _logger = Logger()
 _saved_cookies_sig = None
+
+
+class CaptchaBlockedError(RuntimeError):
+    """自动验证结束后登录页仍被安全验证弹窗拦截。"""
+
+    def __init__(self, message: str, *, rounds: int = 0):
+        super().__init__(message)
+        self.rounds = rounds
 
 
 def _resolve_av_attr(name: str, fallback):
@@ -114,20 +129,189 @@ async def periodic_cookie_sync(
             _get_logger().log_exception("周期保存登录 Cookies 失败.", exc)
 
 
-async def report_login_error_later(page: Page) -> None:
+def _resolve_login_timeout_ms(config) -> float | None:
+    """解析登录等待超时(毫秒): 配置或环境变量 > 0 时启用限时，否则不限时。"""
+    raw = getattr(config, "login_timeout_seconds", None)
+    if raw is None:
+        env_raw = os.environ.get("AUTOVISOR_LOGIN_TIMEOUT", "").strip()
+        if env_raw:
+            try:
+                raw = float(env_raw)
+            except ValueError:
+                raw = None
+    if raw is None:
+        return None
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if seconds <= 0:
+        return None
+    return seconds * 1000.0
+
+
+def _log_error(log, message: str) -> None:
+    err_fn = getattr(log, "error", None)
+    if callable(err_fn):
+        err_fn(message, shift=True)
+    else:
+        log.warn(message, shift=True)
+
+
+async def _capture_login_timeout_diagnostics(page: Page, log):
+    """登录超时时采集当前 URL、页面错误提示、风控类型、验证码拦截状态及截图路径。"""
+    current_url = str(getattr(page, "url", "") or "")
+    detail = None
+    try:
+        detail = await describe_login_error(page)
+    except Exception:
+        detail = None
+    unsupported = None
+    try:
+        from modules.slider import describe_unsupported_mode
+
+        unsupported = await describe_unsupported_mode(page)
+    except Exception:
+        unsupported = None
+    try:
+        blocked = bool(await captcha_visible(page))
+    except Exception:
+        blocked = False
+    screenshot_path = None
+    shot_fn = getattr(page, "screenshot", None)
+    if callable(shot_fn):
+        try:
+            log_filename = getattr(log, "filename", "") or ""
+            log_dir = os.path.dirname(log_filename) if log_filename else get_runtime_path("logs")
+            os.makedirs(log_dir, exist_ok=True)
+            candidate = os.path.join(
+                log_dir, f"login_timeout_{time.strftime('%Y%m%d_%H%M%S')}.png"
+            )
+            await shot_fn(path=candidate, full_page=False)
+            if os.name != "nt" and os.path.exists(candidate):
+                os.chmod(candidate, 0o600)
+            screenshot_path = candidate
+        except Exception:
+            screenshot_path = None
+    return current_url, detail, unsupported, blocked, screenshot_path
+
+
+async def report_login_error_later(
+    page: Page, captcha_task: asyncio.Task | None = None
+) -> None:
     """提交账号密码后若仍停留在登录页, 收集并输出页面错误提示。"""
     log = _get_logger()
     await page.wait_for_timeout(6000)
     if not is_login_page(page.url):
         return
+    if captcha_task is not None and not captcha_task.done():
+        # 滑块/验证码尚未结束时先等待其完成，再检查是否仍停留在登录页并收集错误提示
+        try:
+            await captcha_task
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            pass
+        await page.wait_for_timeout(2000)
+        if not is_login_page(page.url):
+            return
     if await captcha_visible(page):
-        # 验证码还开着时提示"登录未完成"会误导, 交给滑块任务继续处理。
+        # 验证码还开着时提示"登录未完成"会误导, 交给人工继续处理。
         return
     detail = await describe_login_error(page)
     if detail:
         log.warn(f"登录未完成, 页面提示: {detail}", shift=True)
     else:
         log.warn("登录未完成, 请检查账号密码是否正确, 或在浏览器中手动登录.", shift=True)
+
+
+async def _guard_login_captcha(
+    page: Page,
+    modules,
+    *,
+    first_task: asyncio.Task | None = None,
+    max_rounds: int | None = None,
+    poll_seconds: float | None = None,
+) -> None:
+    """登录等待期间闭环处理安全验证弹窗。
+
+    提交表单后由 ``auto_login`` 启动首轮滑块任务, 本协程负责"弹窗消失后又出现"的续跑:
+    首轮结束后弹窗仍在时再跑一轮, 最多 ``max_rounds`` 轮; 单轮超时、异常或返回 False
+    立即判定被弹窗阻断, 让 ``auto_login`` 快速失败并保留诊断截图; 一旦离开登录页立刻结束。
+    """
+    log = _get_logger()
+    rounds_limit = CAPTCHA_GUARD_MAX_ROUNDS if max_rounds is None else int(max_rounds)
+    interval = (
+        CAPTCHA_GUARD_POLL_SECONDS if poll_seconds is None else float(poll_seconds)
+    )
+    rounds = 0
+    while True:
+        await asyncio.sleep(interval)
+        if not is_login_page(page.url):
+            return
+        if first_task is not None and not first_task.done():
+            continue
+        if not await captcha_visible(page):
+            continue
+        if rounds >= rounds_limit:
+            raise CaptchaBlockedError(
+                f"安全验证弹窗持续存在, 已连续自动验证 {rounds} 轮", rounds=rounds
+            )
+        rounds += 1
+        log.event("滑块任务", 状态="续跑", 轮次=rounds)
+        try:
+            solved = await asyncio.wait_for(
+                slider_verify(
+                    page,
+                    modules,
+                    appear_timeout_ms=CAPTCHA_GUARD_APPEAR_TIMEOUT_MS,
+                ),
+                timeout=CAPTCHA_GUARD_ROUND_TIMEOUT_SECONDS,
+            )
+        except asyncio.CancelledError:
+            raise
+        except (asyncio.TimeoutError, TimeoutError):
+            raise CaptchaBlockedError(
+                "单轮自动验证超时, 页面仍停留在安全验证弹窗", rounds=rounds
+            ) from None
+        except Exception as exc:
+            raise CaptchaBlockedError(
+                f"单轮自动验证异常({type(exc).__name__})", rounds=rounds
+            ) from exc
+        if not solved:
+            raise CaptchaBlockedError(
+                "自动验证未能通过页面上的安全验证弹窗", rounds=rounds
+            )
+
+
+async def _wait_login_complete(page: Page, login_timeout_ms: float | None) -> None:
+    if login_timeout_ms is None:
+        await wait_for_login_complete(page)
+    else:
+        await wait_for_login_complete(page, timeout=login_timeout_ms)
+
+
+async def _wait_login_with_captcha_guard(
+    page: Page, login_timeout_ms: float | None, guard_task: asyncio.Task | None
+) -> None:
+    """等待离开登录页; 同时运行验证码守护协程, 任一先结束即返回/抛错。"""
+    if guard_task is None:
+        await _wait_login_complete(page, login_timeout_ms)
+        return
+    wait_task = asyncio.create_task(_wait_login_complete(page, login_timeout_ms))
+    try:
+        await asyncio.wait({wait_task, guard_task}, return_when=asyncio.FIRST_COMPLETED)
+        if guard_task.done() and not guard_task.cancelled():
+            guard_error = guard_task.exception()
+            if guard_error is not None:
+                wait_task.cancel()
+                await asyncio.gather(wait_task, return_exceptions=True)
+                raise guard_error
+        await wait_task
+    finally:
+        if not wait_task.done():
+            wait_task.cancel()
+            await asyncio.gather(wait_task, return_exceptions=True)
 
 
 async def auto_login(
@@ -147,13 +331,13 @@ async def auto_login(
         log.info("检测到已登录,跳过登录步骤.")
         return
 
-    error_task = None
+    login_submitted = False
     if config.username and config.password:
         try:
             log.event("自动登录", 方式="账号密码", 账号="已填写")
             await perform_password_login(page, config.username, config.password)
             log.info("已自动填写账号密码并提交登录表单.")
-            error_task = asyncio.create_task(report_login_error_later(page))
+            login_submitted = True
         except TimeoutError:
             if is_login_page(page.url):
                 log.warn("未找到自动登录控件,请在浏览器中手动完成登录.", shift=True)
@@ -175,14 +359,67 @@ async def auto_login(
         captcha_task = asyncio.create_task(
             slider_verify(page, modules or [None, None])
         )
+    error_task = (
+        asyncio.create_task(report_login_error_later(page, captcha_task=captcha_task))
+        if login_submitted
+        else None
+    )
+    guard_task = (
+        asyncio.create_task(
+            _guard_login_captcha(page, modules, first_task=captcha_task)
+        )
+        if config.enableAutoCaptcha
+        else None
+    )
 
+    login_timeout_ms = _resolve_login_timeout_ms(config)
     try:
-        await wait_for_login_complete(page)
-    finally:
-        for task in (error_task, captcha_task):
+        await _wait_login_with_captcha_guard(page, login_timeout_ms, guard_task)
+    except (CaptchaBlockedError, TimeoutError, asyncio.TimeoutError) as exc:
+        for task in (error_task, captcha_task, guard_task):
             if task and not task.done():
                 task.cancel()
-        pending = [task for task in (error_task, captcha_task) if task]
+        pending = [task for task in (error_task, captcha_task, guard_task) if task]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        current_url, detail, unsupported, blocked, screenshot_path = (
+            await _capture_login_timeout_diagnostics(page, log)
+        )
+        reason_parts = []
+        if isinstance(exc, CaptchaBlockedError):
+            reason_parts.append(f"登录被安全验证弹窗阻断({exc})")
+        elif login_timeout_ms is not None:
+            reason_parts.append(
+                f"等待登录超时({login_timeout_ms / 1000:g}s), 当前地址: {current_url or '未知'}"
+            )
+        else:
+            reason_parts.append(f"登录等待异常中断, 当前地址: {current_url or '未知'}")
+        if blocked and not isinstance(exc, CaptchaBlockedError):
+            reason_parts.append("页面仍被安全验证弹窗拦截")
+        if unsupported:
+            reason_parts.append(f"需要人工验证({unsupported})")
+        if detail:
+            reason_parts.append(f"页面提示: {detail}")
+        if screenshot_path:
+            reason_parts.append(f"诊断截图: {screenshot_path}")
+        summary = "; ".join(reason_parts)
+        _log_error(log, summary)
+        log.event(
+            "登录被阻断" if isinstance(exc, CaptchaBlockedError) else "登录超时",
+            超时秒=round(login_timeout_ms / 1000, 1) if login_timeout_ms else 0,
+            地址=current_url,
+            安全验证拦截=bool(blocked),
+            验证轮次=getattr(exc, "rounds", 0),
+            验证类型=unsupported or "",
+            页面提示=detail or "",
+            截图=screenshot_path or "",
+        )
+        raise TimeoutError(summary) from exc
+    finally:
+        for task in (error_task, captcha_task, guard_task):
+            if task and not task.done():
+                task.cancel()
+        pending = [task for task in (error_task, captcha_task, guard_task) if task]
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
 
@@ -236,6 +473,17 @@ async def ensure_login(
             clear_session_fp(context)
             remember_login_cookies(None, ctx=ctx)
             cookies = None
+            clear_ctx_cookies = getattr(context, "clear_cookies", None)
+            if callable(clear_ctx_cookies):
+                try:
+                    await clear_ctx_cookies()
+                except Exception:
+                    pass
+            if is_login_page(page.url):
+                try:
+                    await page.goto(config.login_url, wait_until="domcontentloaded")
+                except Exception:
+                    pass
         elif status is SessionStatus.UNAVAILABLE:
             log.warn(
                 "校验登录状态时网络波动或服务端异常, 已保留本地 Cookies 不予删除, 将继续登录流程.",
