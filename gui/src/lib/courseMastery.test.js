@@ -3,7 +3,7 @@ import {
   DEFAULT_MASTERY_TARGET,
   masteryRecordFor,
   parseProgressPercent,
-  resolveCourseBadge,
+  resolveCourseBadges,
 } from './courseMastery';
 
 describe('parseProgressPercent', () => {
@@ -16,39 +16,49 @@ describe('parseProgressPercent', () => {
   });
 });
 
-describe('resolveCourseBadge', () => {
-  it('shows plain progress when resources are not finished', () => {
-    const badge = resolveCourseBadge('35%', { percent: 1, target: 100 });
-    expect(badge.tone).toBe('neutral');
-    expect(badge.label).toBe('进度 35%');
+describe('resolveCourseBadges', () => {
+  it('shows neutral progress + unknown mastery while resources are unfinished', () => {
+    const badges = resolveCourseBadges('35%', null);
+    expect(badges.resource.tone).toBe('neutral');
+    expect(badges.resource.label).toBe('进度 35%');
+    expect(badges.mastery.tone).toBe('warning');
+    expect(badges.mastery.label).toBe('掌握度未知');
+    expect(badges.completed).toBe(false);
   });
 
-  it('marks warning when resources are done but mastery is low', () => {
-    const badge = resolveCourseBadge('100%', { percent: 1, target: 100 });
-    expect(badge.tone).toBe('warning');
-    expect(badge.label).toBe('资源已完成 · 掌握度 1%');
+  it('splits: green resource badge + orange unknown mastery badge', () => {
+    const badges = resolveCourseBadges('100%', null);
+    expect(badges.resource.tone).toBe('success');
+    expect(badges.resource.label).toBe('资源已完成');
+    expect(badges.mastery.tone).toBe('warning');
+    expect(badges.mastery.label).toBe('掌握度未知');
+    expect(badges.completed).toBe(false);
   });
 
-  it('marks warning when mastery was never recorded', () => {
-    const badge = resolveCourseBadge('100%', null);
-    expect(badge.tone).toBe('warning');
-    expect(badge.label).toContain('掌握度未知');
+  it('keeps mastery orange when recorded but below target', () => {
+    const badges = resolveCourseBadges('100%', { percent: 1, target: 100 });
+    expect(badges.resource.tone).toBe('success');
+    expect(badges.mastery.tone).toBe('warning');
+    expect(badges.mastery.label).toBe('掌握度 1%');
+    expect(badges.completed).toBe(false);
   });
 
-  it('only marks success when mastery reaches the target', () => {
-    const badge = resolveCourseBadge('100%', { percent: 100, target: 100 });
-    expect(badge.tone).toBe('success');
-    expect(badge.label).toBe('已完成 · 掌握度 100%');
+  it('marks both green only when mastery reaches target', () => {
+    const badges = resolveCourseBadges('100%', { percent: 100, target: 100 });
+    expect(badges.resource.tone).toBe('success');
+    expect(badges.mastery.tone).toBe('success');
+    expect(badges.mastery.label).toBe('掌握度 100%');
+    expect(badges.completed).toBe(true);
   });
 
   it('respects custom mastery target', () => {
-    const badge = resolveCourseBadge('100%', { percent: 80, target: 80 });
-    expect(badge.tone).toBe('success');
+    const badges = resolveCourseBadges('100%', { percent: 80, target: 80 });
+    expect(badges.mastery.tone).toBe('success');
   });
 
   it('uses default target when record has none', () => {
-    const badge = resolveCourseBadge('100%', { percent: 60 });
-    expect(badge.tone).toBe('warning');
+    const badges = resolveCourseBadges('100%', { percent: 60 });
+    expect(badges.mastery.tone).toBe('warning');
     expect(DEFAULT_MASTERY_TARGET).toBe(100);
   });
 });

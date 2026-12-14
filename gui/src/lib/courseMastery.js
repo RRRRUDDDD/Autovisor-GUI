@@ -13,14 +13,14 @@ export function parseProgressPercent(progress) {
 }
 
 /**
- * 课程卡片状态: 不再只用「学习进度 100%」判定整门课完成。
+ * 课程卡片状态拆成两个独立徽章:
+ * - 资源徽章: 只看学习进度(视频/文档), 100% 显示绿色「资源已完成」
+ * - 掌握度徽章: 掌握度未知=橙色, 未达标=橙色, 达标=绿色
  *
- * 三态:
- * - success: 资源已刷完 且 掌握度达标 -> 真正完成
- * - warning: 资源已刷完, 但掌握度未达标 / 未统计 -> 不能叫"已完成"
- * - neutral: 资源还没刷完 -> 显示进度
+ * 拆开的原因: 之前把两者合成一个「已完成」, 学习进度 100% 但掌握度 1% 时
+ * 会让人误以为整门课已经学完。
  */
-export function resolveCourseBadge(progress, record) {
+export function resolveCourseBadges(progress, record) {
   const progressPct = parseProgressPercent(progress);
   const masteryPct =
     record && Number.isFinite(Number(record.percent)) ? Number(record.percent) : null;
@@ -29,27 +29,40 @@ export function resolveCourseBadge(progress, record) {
       ? Number(record.target)
       : DEFAULT_MASTERY_TARGET;
 
-  if (progressPct === null || progressPct < 100) {
-    return {
-      tone: 'neutral',
-      label: progressPct === null ? (progress ? `进度 ${progress}` : '') : `进度 ${progressPct}%`,
+  const resource =
+    progressPct !== null && progressPct >= 100
+      ? { tone: 'success', label: '资源已完成' }
+      : {
+          tone: 'neutral',
+          label:
+            progressPct === null
+              ? progress
+                ? `进度 ${progress}`
+                : ''
+              : `进度 ${progressPct}%`,
+        };
+
+  let mastery;
+  if (masteryPct === null) {
+    mastery = {
+      tone: 'warning',
+      label: '掌握度未知',
+      title: '还没有跑过掌握度阶段, 不代表整门课已完成',
+    };
+  } else if (masteryPct >= target) {
+    mastery = { tone: 'success', label: `掌握度 ${masteryPct}%` };
+  } else {
+    mastery = {
+      tone: 'warning',
+      label: `掌握度 ${masteryPct}%`,
+      title: `掌握度未达到 ${target}%, 这门课还不算完成`,
     };
   }
 
-  if (masteryPct === null) {
-    return {
-      tone: 'warning',
-      label: '资源已完成 · 掌握度未知',
-      title: '还没有跑过掌握度阶段, 不代表整门课已完成',
-    };
-  }
-  if (masteryPct >= target) {
-    return { tone: 'success', label: `已完成 · 掌握度 ${masteryPct}%` };
-  }
   return {
-    tone: 'warning',
-    label: `资源已完成 · 掌握度 ${masteryPct}%`,
-    title: `掌握度未达到 ${target}%, 这门课还不算完成`,
+    resource,
+    mastery,
+    completed: resource.tone === 'success' && mastery.tone === 'success',
   };
 }
 

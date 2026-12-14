@@ -17,7 +17,7 @@ import {
 import Button from '../ui/Button';
 import ManualCourseAddForm from './ManualCourseAddForm';
 import { detectCourseType } from '../../lib/configModel';
-import { masteryRecordFor, resolveCourseBadge } from '../../lib/courseMastery';
+import { masteryRecordFor, resolveCourseBadges } from '../../lib/courseMastery';
 import { tauriApi } from '../../lib/tauriApi';
 
 export default function CourseQueuePanel({
@@ -253,14 +253,14 @@ export default function CourseQueuePanel({
           {filteredCourses.map((course) => {
             const realIndex = courseIndexMap.get(course.id) ?? -1;
             const courseType = detectCourseType(course.url);
-            const badge = resolveCourseBadge(
+            const badges = resolveCourseBadges(
               course.progress,
               masteryRecordFor(masteryPayload, course.url)
             );
-            const badgeCls =
-              badge.tone === 'success'
+            const badgeCls = (tone) =>
+              tone === 'success'
                 ? 'bg-success-container text-on-success-container'
-                : badge.tone === 'warning'
+                : tone === 'warning'
                   ? 'bg-warning-container text-on-warning-container'
                   : 'bg-surface-container-highest text-on-surface-variant';
             return (
@@ -305,14 +305,23 @@ export default function CourseQueuePanel({
                       >
                         {course.courseType || courseType.label}
                       </span>
-                      {course.progress && (
+                      {badges.resource.label && (
                         <span
-                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium tnum ${badgeCls}`}
-                          title={badge.title || ''}
+                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium tnum ${badgeCls(
+                            badges.resource.tone
+                          )}`}
                         >
-                          {badge.label}
+                          {badges.resource.label}
                         </span>
                       )}
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium tnum ${badgeCls(
+                          badges.mastery.tone
+                        )}`}
+                        title={badges.mastery.title || ''}
+                      >
+                        {badges.mastery.label}
+                      </span>
                       <span className="text-[11px] text-on-surface-variant/75 tnum">
                         #{realIndex + 1}
                       </span>
