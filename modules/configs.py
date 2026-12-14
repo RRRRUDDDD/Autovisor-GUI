@@ -67,6 +67,11 @@ class Config:
             self.enableAutoCaptcha = self.get_bool_field('script-option', 'enableAutoCaptcha')
             self.enableHideWindow = self.get_bool_field('script-option', 'enableHideWindow', fallback=True)
             self.shutdownOnComplete = self.get_bool_field('script-option', 'shutdownOnComplete', fallback=False)
+            # 浏览器失焦自动移出: 连续非前台且窗口被遮挡/最小化 N 秒后移出屏幕外(0=关闭)
+            self.autoHideOnBlurSeconds = self._safe_get_int(
+                'script-option', 'autoHideOnBlurSeconds', 0, min_value=0
+            )
+            self.autoHideOnBlurSeconds = min(self.autoHideOnBlurSeconds, 3600)
             self.enableDebugLog = self.get_bool_field('script-option', 'enableDebugLog', fallback=False)
             # 日志生产化选项(体积轮转/保留期/文件数/压缩归档, 与 Rust config_ini.rs 保持整数类型与边界一致)
             self.log_max_size_mb = self._safe_get_int('script-option', 'log_max_size_mb', 10, min_value=1)
