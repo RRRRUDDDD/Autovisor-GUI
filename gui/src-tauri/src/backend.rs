@@ -84,6 +84,14 @@ pub struct RunState {
     pub catalog_type: String,
     pub current_lesson: String,
     pub lesson_progress: f64,
+    #[serde(default)]
+    pub mastery_total: u32,
+    #[serde(default)]
+    pub mastery_done: u32,
+    #[serde(default)]
+    pub mastery_percent: f64,
+    #[serde(default)]
+    pub mastery_average: Option<f64>,
     pub progress_desc: String,
     pub remaining_minutes: Option<f64>,
     pub course_elapsed_min: f64,
@@ -115,6 +123,10 @@ impl Default for RunState {
             catalog_type: String::new(),
             current_lesson: String::new(),
             lesson_progress: 0.0,
+            mastery_total: 0,
+            mastery_done: 0,
+            mastery_percent: 0.0,
+            mastery_average: None,
             progress_desc: String::new(),
             remaining_minutes: None,
             course_elapsed_min: 0.0,
@@ -1144,6 +1156,10 @@ fn apply_sse_event(
             state.catalog_type = delta.catalog_type;
             state.current_lesson = delta.current_lesson;
             state.lesson_progress = delta.lesson_progress;
+            state.mastery_total = delta.mastery_total;
+            state.mastery_done = delta.mastery_done;
+            state.mastery_percent = delta.mastery_percent;
+            state.mastery_average = delta.mastery_average;
             state.progress_desc = delta.progress_desc;
             state.remaining_minutes = delta.remaining_minutes;
             state.course_elapsed_min = delta.course_elapsed_min;

@@ -400,6 +400,8 @@ async function call(cmd, args = {}) {
         notes: '',
         publishedAt: '',
       };
+    case 'get_course_mastery':
+      return { version: 1, courses: {} };
     case 'browser_window': {
       if (args.action === 'status') return { available: true, hidden: false, foreground: true };
       if (args.action === 'hide') return { available: true, hidden: true };
@@ -425,6 +427,7 @@ export const tauriApi = {
   clearSavedLogin: (mode = '') => call('clear_saved_login', { mode: mode || null }),
   pickBrowserExe: () => call('pick_browser_exe'),
   browserWindow: (action) => call('browser_window', { action }),
+  getCourseMastery: () => call('get_course_mastery'),
   pickCookieFile: () => call('pick_cookie_file'),
   pickDirectory: () => call('pick_directory'),
   loadConfig: () => call('load_config'),

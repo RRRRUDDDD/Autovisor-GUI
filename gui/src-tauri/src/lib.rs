@@ -198,6 +198,7 @@ pub fn run() {
             commands::config::load_config,
             commands::config::save_config,
             commands::tasks::get_run_state,
+            commands::tasks::get_course_mastery,
             commands::tasks::start_autovisor,
             commands::tasks::stop_autovisor,
             commands::tasks::cancel_shutdown,

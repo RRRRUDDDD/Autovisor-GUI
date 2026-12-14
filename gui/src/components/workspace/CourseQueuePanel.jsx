@@ -17,6 +17,8 @@ import {
 import Button from '../ui/Button';
 import ManualCourseAddForm from './ManualCourseAddForm';
 import { detectCourseType } from '../../lib/configModel';
+import { masteryRecordFor, resolveCourseBadge } from '../../lib/courseMastery';
+import { tauriApi } from '../../lib/tauriApi';
 
 export default function CourseQueuePanel({
   courses,
@@ -30,6 +32,20 @@ export default function CourseQueuePanel({
 }) {
   const [query, setQuery] = useState('');
   const [showManualAdd, setShowManualAdd] = useState(false);
+  const [masteryPayload, setMasteryPayload] = useState(null);
+
+  useEffect(() => {
+    let alive = true;
+    tauriApi
+      .getCourseMastery()
+      .then((payload) => {
+        if (alive) setMasteryPayload(payload || null);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [taskRunning, refreshingCourses]);
 
   const courseIndexMap = useMemo(() => {
     const map = new Map();
@@ -237,7 +253,16 @@ export default function CourseQueuePanel({
           {filteredCourses.map((course) => {
             const realIndex = courseIndexMap.get(course.id) ?? -1;
             const courseType = detectCourseType(course.url);
-            const isDone = course.progress === '100%' || course.progress === '已完成';
+            const badge = resolveCourseBadge(
+              course.progress,
+              masteryRecordFor(masteryPayload, course.url)
+            );
+            const badgeCls =
+              badge.tone === 'success'
+                ? 'bg-success-container text-on-success-container'
+                : badge.tone === 'warning'
+                  ? 'bg-warning-container text-on-warning-container'
+                  : 'bg-surface-container-highest text-on-surface-variant';
             return (
               <li key={course.id}>
                 <div
@@ -282,13 +307,10 @@ export default function CourseQueuePanel({
                       </span>
                       {course.progress && (
                         <span
-                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium tnum ${
-                            isDone
-                              ? 'bg-success-container text-on-success-container'
-                              : 'bg-surface-container-highest text-on-surface-variant'
-                          }`}
+                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium tnum ${badgeCls}`}
+                          title={badge.title || ''}
                         >
-                          {isDone ? '已完成' : `进度 ${course.progress}`}
+                          {badge.label}
                         </span>
                       )}
                       <span className="text-[11px] text-on-surface-variant/75 tnum">

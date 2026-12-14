@@ -573,6 +573,53 @@ const ProgressView = memo(function ProgressView({
               {runState?.progressDesc || '课时播放进度'}
             </p>
 
+            {/* 掌握度达标进度：避免"学习进度 100%"被误读成整门课完成 */}
+            {(() => {
+              const total = Number(runState?.masteryTotal || 0);
+              const done = Number(runState?.masteryDone || 0);
+              const percent = Number(runState?.masteryPercent || 0);
+              const average = runState?.masteryAverage;
+              const target = Number(config?.masteryTarget ?? 100);
+              const known = total > 0;
+              return (
+                <div className="mt-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-on-surface">掌握度达标</span>
+                    <span className="tnum text-on-surface-variant">
+                      {known ? (
+                        <>
+                          {done} / {total} ·{' '}
+                          <strong className="font-semibold text-primary">
+                            {Math.round(percent)}%
+                          </strong>
+                        </>
+                      ) : (
+                        <span className="text-on-surface-variant/80">资源阶段结束后统计</span>
+                      )}
+                    </span>
+                  </div>
+                  <div
+                    className="h-2 w-full overflow-hidden rounded-full bg-surface-container-highest"
+                    role="progressbar"
+                    aria-label="掌握度达标进度"
+                    aria-valuenow={known ? Math.round(percent) : 0}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
+                    <div
+                      className="h-full rounded-full bg-primary transition-[width] duration-500 ease-m3"
+                      style={{ width: `${known ? Math.max(0, Math.min(100, percent)) : 0}%` }}
+                    />
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-on-surface-variant">
+                    {known
+                      ? `${typeof average === 'number' ? `平均掌握度 ${average}% · ` : ''}目标 ${target}%`
+                      : '100% 只代表视频/文档刷完，掌握度还没统计'}
+                  </p>
+                </div>
+              );
+            })()}
+
             {/* 正在学习的课程 / 课时 */}
             {running && (runState?.currentCourse || runState?.currentLesson) && (
               <div className="mt-4 flex items-start gap-3 rounded-2xl bg-primary-container/55 p-4 text-on-primary-container">
