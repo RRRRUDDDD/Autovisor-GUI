@@ -45,7 +45,7 @@ export function resolveCourseBadges(progress, record) {
   let mastery;
   if (masteryPct === null) {
     mastery = {
-      tone: 'warning',
+      tone: 'neutral',
       label: '掌握度未知',
       title: '还没有跑过掌握度阶段, 不代表整门课已完成',
     };
@@ -53,7 +53,7 @@ export function resolveCourseBadges(progress, record) {
     mastery = { tone: 'success', label: `掌握度 ${masteryPct}%` };
   } else {
     mastery = {
-      tone: 'warning',
+      tone: 'neutral',
       label: `掌握度 ${masteryPct}%`,
       title: `掌握度未达到 ${target}%, 这门课还不算完成`,
     };
