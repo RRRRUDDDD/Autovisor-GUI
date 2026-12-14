@@ -189,6 +189,7 @@ pub fn run() {
             commands::auth::logout_zhs,
             commands::auth::clear_saved_login,
             commands::system::set_close_behavior,
+            commands::system::browser_window,
             commands::system::close_prompt_shown,
             commands::system::close_choice,
             commands::system::pick_browser_exe,

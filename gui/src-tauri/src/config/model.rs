@@ -81,6 +81,8 @@ pub struct AutovisorConfig {
     #[serde(default = "default_true")]
     pub enable_hide_window: bool,
     #[serde(default)]
+    pub auto_hide_on_blur_seconds: u32,
+    #[serde(default)]
     pub shutdown_on_complete: bool,
     #[serde(default)]
     pub enable_debug_log: bool,
@@ -172,6 +174,7 @@ impl Default for AutovisorConfig {
             cdp_url: "http://127.0.0.1:9222".to_string(),
             enable_auto_captcha: true,
             enable_hide_window: true,
+            auto_hide_on_blur_seconds: 0,
             shutdown_on_complete: false,
             enable_debug_log: false,
             notification_provider: default_notification_provider(),

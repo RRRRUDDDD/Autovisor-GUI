@@ -400,6 +400,12 @@ async function call(cmd, args = {}) {
         notes: '',
         publishedAt: '',
       };
+    case 'browser_window': {
+      if (args.action === 'status') return { available: true, hidden: false, foreground: true };
+      if (args.action === 'hide') return { available: true, hidden: true };
+      if (args.action === 'show') return { available: true, hidden: false };
+      return { available: true, hidden: false };
+    }
     default:
       return null;
   }
@@ -418,6 +424,7 @@ export const tauriApi = {
   logoutZhs: () => call('logout_zhs'),
   clearSavedLogin: (mode = '') => call('clear_saved_login', { mode: mode || null }),
   pickBrowserExe: () => call('pick_browser_exe'),
+  browserWindow: (action) => call('browser_window', { action }),
   pickCookieFile: () => call('pick_cookie_file'),
   pickDirectory: () => call('pick_directory'),
   loadConfig: () => call('load_config'),

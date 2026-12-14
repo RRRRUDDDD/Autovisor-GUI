@@ -662,3 +662,49 @@ async def auto_hide_watch(page: Page, config, log, poll_seconds: float = 2.0) ->
 def is_window_hidden(page: Page) -> bool:
     state = _get_state(page)
     return bool(state is not None and state.hidden)
+
+
+# ---- 运行期活动页面登记(供 HTTP/Tauri 命令操作窗口) ----
+_active_page = None
+_active_loop = None
+
+
+def set_active_page(page: Page, loop=None) -> None:
+    global _active_page, _active_loop
+    _active_page = page
+    _active_loop = loop if loop is not None else asyncio.get_running_loop()
+
+
+def get_active_page():
+    return _active_page
+
+
+def get_active_loop():
+    return _active_loop
+
+
+def clear_active_page(page=None) -> None:
+    global _active_page, _active_loop
+    if page is None or _active_page is page:
+        _active_page = None
+        _active_loop = None
+
+
+def window_snapshot() -> dict:
+    """同步返回当前播放窗口状态, 供 /api/window 与前端轮询使用."""
+    page = _active_page
+    if page is None:
+        return {"available": False, "hidden": False, "foreground": False}
+    backend = _get_backend()
+    state = _get_state(page)
+    if backend is None or state is None or not state.hwnd:
+        return {"available": True, "hidden": bool(state and state.hidden), "foreground": False}
+    foreground = backend.get_foreground_hwnd()
+    is_foreground = bool(foreground) and (
+        backend.get_root_window(foreground) == backend.get_root_window(state.hwnd)
+    )
+    return {
+        "available": True,
+        "hidden": bool(state.hidden),
+        "foreground": bool(is_foreground),
+    }
