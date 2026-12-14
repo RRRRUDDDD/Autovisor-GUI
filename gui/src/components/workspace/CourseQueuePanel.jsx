@@ -253,6 +253,9 @@ export default function CourseQueuePanel({
           {filteredCourses.map((course) => {
             const realIndex = courseIndexMap.get(course.id) ?? -1;
             const courseType = detectCourseType(course.url);
+            const courseTypeLabel = course.courseType || courseType.label;
+            // 掌握度只对 AI 智慧课有意义, 其它课程不显示这个徽章
+            const isMasteryCourse = courseTypeLabel === 'AI 智慧课';
             const badges = resolveCourseBadges(
               course.progress,
               masteryRecordFor(masteryPayload, course.url)
@@ -314,14 +317,16 @@ export default function CourseQueuePanel({
                           {badges.resource.label}
                         </span>
                       )}
-                      <span
-                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium tnum ${badgeCls(
-                          badges.mastery.tone
-                        )}`}
-                        title={badges.mastery.title || ''}
-                      >
-                        {badges.mastery.label}
-                      </span>
+                      {isMasteryCourse && (
+                        <span
+                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium tnum ${badgeCls(
+                            badges.mastery.tone
+                          )}`}
+                          title={badges.mastery.title || ''}
+                        >
+                          {badges.mastery.label}
+                        </span>
+                      )}
                       <span className="text-[11px] text-on-surface-variant/75 tnum">
                         #{realIndex + 1}
                       </span>
