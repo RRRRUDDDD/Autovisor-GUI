@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 import sys
 import threading
@@ -582,4 +583,59 @@ async def run_mastery_stage(page: Page, course_url: str, config, logger) -> dict
         force_redo=bool(getattr(config, "forceRedoAnswered", False)),
         skip_free_exam=bool(getattr(config, "skip_ai_free_exam", True)),
     )
+    _record_course_mastery(course_url, summary, target, logger)
     return summary
+
+
+def _record_course_mastery(course_url: str, summary: dict, target: int, logger) -> None:
+    """把本轮掌握度结果写入 data/course_mastery.json, 供 GUI 课程卡片显示.
+
+    课程卡片此前只看「学习进度 100%」就标「已完成」, 会让人误以为整门课做完了;
+    这里记录真实掌握度, 卡片据此区分「资源已完成」和「真正完成」。
+    """
+    try:
+        done = len(summary.get("done") or [])
+        failed = len(summary.get("failed") or [])
+        skipped = summary.get("skipped") or []
+        skipped_free = sum(1 for item in skipped if item.get("reason") == "免考")
+        graded = [item for item in skipped if item.get("reason") != "免考"]
+        total = done + failed + len(graded)
+        if total <= 0:
+            return
+        percents = [
+            float(item["after"])
+            for item in (summary.get("done") or []) + (summary.get("failed") or [])
+            if isinstance(item.get("after"), (int, float))
+        ]
+        percents += [
+            float(item["mastery"])
+            for item in graded
+            if isinstance(item.get("mastery"), (int, float))
+        ]
+        average = round(sum(percents) / len(percents), 1) if percents else None
+        path = Path(get_runtime_path("data", "course_mastery.json"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {}
+        if path.is_file():
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8")) or {}
+            except Exception:
+                payload = {}
+        key = str(course_url or "").strip()
+        if not key:
+            return
+        payload.setdefault("version", 1)
+        payload.setdefault("courses", {})[key] = {
+            "url": key,
+            "done": done,
+            "total": total,
+            "percent": round(done / total * 100, 1),
+            "average": average,
+            "target": int(target),
+            "freeSkipped": skipped_free,
+            "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()),
+        }
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        logger.event("掌握度记录", 文件=str(path), 达标=f"{done}/{total}", 平均掌握度=average)
+    except Exception as exc:  # noqa: BLE001
+        logger.warn(f"写入课程掌握度记录失败: {type(exc).__name__}: {exc}")
