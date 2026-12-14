@@ -125,6 +125,20 @@ class AiSmartRequiredSectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await list_required_resources(page), [])
 
 
+class AiSmartSegmentDurationTests(unittest.TestCase):
+    def test_detects_segment_longer_than_media(self):
+        from modules.ai_smart import segment_exceeds_media
+
+        # 平台分段 00:02:39(159s), 实际媒体只有 83.5s -> 必须按媒体结束判定
+        self.assertTrue(segment_exceeds_media(159, 83.54))
+        # 分段与媒体一致时仍按分段末尾判定
+        self.assertFalse(segment_exceeds_media(159, 159.0))
+        self.assertFalse(segment_exceeds_media(159, 158.0))
+        # 读不到时长/分段时不做特殊处理
+        self.assertFalse(segment_exceeds_media(None, 83.54))
+        self.assertFalse(segment_exceeds_media(159, None))
+
+
 class AiSmartReviewModeTests(unittest.IsolatedAsyncioTestCase):
     async def test_review_mode_replays_completed_videos_skips_docs_and_loops_until_limit(self):
         outline = {

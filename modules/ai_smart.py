@@ -382,7 +382,8 @@ async def _play_video(page: Page) -> None:
     await page.evaluate(
         """() => {
             const video = document.querySelector('video');
-            if (video && video.paused) {
+            // 已播完的视频再调 play() 会从头重播, 会造成无限循环, 必须排除
+            if (video && video.paused && !video.ended) {
                 video.play().catch(() => {});
             }
         }"""
@@ -414,6 +415,19 @@ async def _seek_video(page: Page, target_seconds: float) -> None:
 def _time_limit_reached(config, started_at: float) -> bool:
     limit = getattr(config, "limitMaxTime", 0) or 0
     return 0 < limit <= (time.monotonic() - started_at) / 60
+
+
+def segment_exceeds_media(
+    segment_end: int | None, media_duration: float | None, tolerance: float = 5.0
+) -> bool:
+    """平台分段总时长比实际媒体长时返回 True.
+
+    有些 AI 智慧课资源的分段按钮写的是原始时长(如 00:02:39), 但播放器实际加载的
+    renditions 只有 83 秒; 继续按分段末尾等会永远等不到, 必须按媒体真实结束判定.
+    """
+    if segment_end is None or not isinstance(media_duration, (int, float)):
+        return False
+    return media_duration > 0 and segment_end > media_duration + tolerance
 
 
 async def _wait_for_resource_completed(
@@ -478,6 +492,7 @@ async def get_video_state(page: Page) -> dict | None:
                         d: Number.isFinite(v.duration) ? v.duration : 0,
                         c: v.currentTime,
                         p: v.paused,
+                        e: v.ended,
                     }))
                     .sort((a, b) => b.d - a.d);
                 return list.length ? list[0] : null;
@@ -538,7 +553,8 @@ async def _play_if_paused(page: Page) -> bool:
             """() => {
                 const v = document.querySelector('video');
                 if (!v) return null;
-                if (v.paused) v.play().catch(() => {});
+                // 播完后 play() 会从头重播, 这里只恢复真正暂停中的视频
+                if (v.paused && !v.ended) v.play().catch(() => {});
                 return true;
             }"""
         )
@@ -594,8 +610,17 @@ async def watch_video_resource(
         结束=segment_end,
         复习模式=review_mode,
     )
+    media_duration = await get_video_duration(page)
+    media_mismatch = segment_exceeds_media(segment_end, media_duration)
+    if media_mismatch:
+        logger.warn(
+            f"分段时长 {segment_end}s 超过媒体实际时长 {float(media_duration):.0f}s, "
+            "按媒体播完判定该资源完成.",
+            shift=True,
+        )
     last_time = -1.0
     last_activity = time.monotonic()
+    last_complete_check = 0.0
     metadata_deadline = last_activity + VIDEO_READY_TIMEOUT_MS / 1000
     try:
         while True:
@@ -619,11 +644,31 @@ async def watch_video_resource(
                 复习模式=review_mode,
             )
 
+            state = await get_video_state(page)
+            ended = bool(state.get("e")) if state else False
+            now = time.monotonic()
+            if not review_mode and now - last_complete_check >= 5:
+                last_complete_check = now
+                # 平台可能在我们等待分段末尾期间就把它标成已完成, 及时退出避免死等
+                if await is_resource_completed(resource):
+                    logger.info("平台已标记该资源完成, 提前结束等待.")
+                    return True, False
+
             duration = None
             if segment_end is not None and current_time is not None:
                 if current_time >= segment_end - 1:
                     if not review_mode and not await _wait_for_resource_completed(page, resource):
                         logger.warn("视频分段已播完, 但页面尚未标记资源完成.", shift=True)
+                    return True, False
+                if media_mismatch and (
+                    ended
+                    or (
+                        isinstance(media_duration, (int, float))
+                        and current_time >= media_duration - 1
+                    )
+                ):
+                    if not review_mode:
+                        await _wait_for_resource_completed(page, resource)
                     return True, False
             else:
                 duration = await get_video_duration(page)
@@ -670,8 +715,7 @@ async def watch_video_resource(
                         pct = 0
                     show_course_progress(desc="复习进度:", cur_time=f"{pct}%")
 
-            state = await get_video_state(page)
-            if state and state.get("p"):
+            if state and state.get("p") and not state.get("e"):
                 await _play_video(page)
             if current_time is not None and abs(current_time - last_time) > 0.25:
                 last_time = current_time
