@@ -208,9 +208,17 @@ _FIND_ITEM_JS = """({module, unit, title}) => {
         const group = itemEl.closest('.conlist-sub-content');
         return unit ? group === scope : !group;
     });
-    const itemEl = items.find((el) => normalize(
-        el.querySelector('.item-title')?.textContent
-    ) === title);
+    const textOf = (el) => normalize(el.querySelector('.item-title')?.textContent);
+    const loose = (value) => (value || '').replace(/[\\s（）()？?！!，,。.、"“”'']/g, '');
+    let itemEl = items.find((el) => textOf(el) === title);
+    if (!itemEl) {
+        const targetLoose = loose(title);
+        itemEl = items.find((el) => {
+            const text = loose(textOf(el));
+            return text && targetLoose && (text === targetLoose
+                || text.includes(targetLoose) || targetLoose.includes(text));
+        });
+    }
     return itemEl && itemEl.id ? itemEl.id : '';
 }"""
 
@@ -225,18 +233,44 @@ async def _find_target_item(page: Page, target: AiSmartTarget) -> Locator | None
     return page.locator(f"[id='{item_id}']").first
 
 
-async def open_target(page: Page, target: AiSmartTarget) -> bool:
+async def open_target_status(
+    page: Page, target: AiSmartTarget, home_url: str | None = None
+) -> str:
+    """打开知识点并判断它是不是「资源型」节点.
+
+    返回:
+    - "opened": 资源区已出现, 可以按必学资源处理;
+    - "no_resources": 点开了但页面没有资源区(如「期末复习参考题」这类复习题节点),
+      应跳过而不是记为失败;
+    - "not_found": 目录里找不到该知识点/模块。
+    """
     await _select_module_tab(page, target.module)
     item = await _find_target_item(page, target)
     if item is None:
-        return False
+        return "not_found"
     await item.scroll_into_view_if_needed()
     await item.click()
-    try:
-        await page.wait_for_selector(".resources-section", state="attached", timeout=15_000)
-    except TimeoutError:
-        return False
-    return True
+    for attempt in range(2):
+        try:
+            await page.wait_for_selector(".resources-section", state="attached", timeout=12_000)
+            return "opened"
+        except TimeoutError:
+            if attempt == 0 and home_url:
+                # 资源区偶尔加载很慢, 给一次重新进入的机会, 避免误判成"复习题节点"
+                await _load_home(page, home_url)
+                await _select_module_tab(page, target.module)
+                item = await _find_target_item(page, target)
+                if item is None:
+                    return "not_found"
+                await item.scroll_into_view_if_needed()
+                await item.click()
+                continue
+            return "no_resources"
+    return "no_resources"
+
+
+async def open_target(page: Page, target: AiSmartTarget) -> bool:
+    return await open_target_status(page, target) == "opened"
 
 
 async def get_required_section(page: Page) -> Locator | None:
@@ -881,8 +915,9 @@ async def run_ai_smart_course(
                 )
                 try:
                     await _load_home(page, home_url)
-                    if not await open_target(page, target):
-                        logger.warn(f"未找到子项目: {target.label}", shift=True)
+                    status = await open_target_status(page, target, home_url)
+                    if status != "opened":
+                        logger.warn(f"跳过非资源子项目: {target.label}", shift=True)
                         continue
                     resources = await list_required_resources(page)
                     if not resources:
@@ -976,9 +1011,13 @@ async def run_ai_smart_course(
         target_failed = False
         try:
             await _load_home(page, home_url)
-            if not await open_target(page, target):
+            status = await open_target_status(page, target, home_url)
+            if status == "not_found":
                 logger.warn(f"未找到子项目: {target.label}", shift=True)
                 failed.append(target)
+                continue
+            if status == "no_resources":
+                logger.warn(f"该知识点没有资源区(复习题类), 跳过: {target.label}", shift=True)
                 continue
             resources = await list_required_resources(page)
             if not resources:

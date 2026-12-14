@@ -173,7 +173,7 @@ class AiSmartReviewModeTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("modules.ai_smart._load_home", AsyncMock()),
             patch("modules.ai_smart.extract_outline", AsyncMock(return_value=outline)),
-            patch("modules.ai_smart.open_target", AsyncMock(return_value=True)),
+            patch("modules.ai_smart.open_target_status", AsyncMock(return_value="opened")),
             patch(
                 "modules.ai_smart.list_required_resources",
                 AsyncMock(return_value=[doc_res, video_res]),
@@ -232,7 +232,7 @@ class AiSmartReviewModeTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("modules.ai_smart._load_home", AsyncMock()),
             patch("modules.ai_smart.extract_outline", AsyncMock(return_value=outline)),
-            patch("modules.ai_smart.open_target", AsyncMock(return_value=True)),
+            patch("modules.ai_smart.open_target_status", AsyncMock(return_value="opened")),
             patch(
                 "modules.ai_smart.list_required_resources",
                 AsyncMock(return_value=[video_res]),
