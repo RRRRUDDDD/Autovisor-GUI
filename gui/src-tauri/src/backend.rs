@@ -1007,6 +1007,14 @@ struct RunStateDelta {
     catalog_type: String,
     current_lesson: String,
     lesson_progress: f64,
+    #[serde(default)]
+    mastery_total: u32,
+    #[serde(default)]
+    mastery_done: u32,
+    #[serde(default)]
+    mastery_percent: f64,
+    #[serde(default)]
+    mastery_average: Option<f64>,
     progress_desc: String,
     remaining_minutes: Option<f64>,
     course_elapsed_min: f64,
