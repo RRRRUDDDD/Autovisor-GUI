@@ -3,7 +3,12 @@ import { AppWindow } from 'lucide-react';
 import Label from '../ui/Label';
 import Select from '../ui/Select';
 
-export default function WindowBehaviorCard({ closeBehavior, onChangeCloseBehavior }) {
+export default function WindowBehaviorCard({
+  closeBehavior,
+  onChangeCloseBehavior,
+  config,
+  onUpdateConfig,
+}) {
   const [savingCloseBehavior, setSavingCloseBehavior] = useState(false);
   const [closeBehaviorError, setCloseBehaviorError] = useState('');
 
@@ -56,6 +61,26 @@ export default function WindowBehaviorCard({ closeBehavior, onChangeCloseBehavio
               {closeBehaviorError}
             </p>
           )}
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="auto-hide-blur">浏览器失焦后</Label>
+          <Select
+            id="auto-hide-blur"
+            value={String(config?.autoHideOnBlurSeconds ?? 0)}
+            onChange={(e) =>
+              onUpdateConfig?.({ autoHideOnBlurSeconds: Number(e.target.value) || 0 })
+            }
+          >
+            <option value="0">不自动移出（默认）</option>
+            <option value="60">1 分钟后移出屏幕外</option>
+            <option value="300">5 分钟后移出屏幕外</option>
+            <option value="900">15 分钟后移出屏幕外</option>
+          </Select>
+          <p className="text-xs leading-relaxed text-on-surface-variant">
+            只有在播放窗口「不是前台窗口」且「被完全遮挡或最小化」时才计时；双屏并排、窗口仍可见时不会自动移出。
+            运行中也可以随时按 Ctrl+Alt+H 手动切换「屏幕外 / 前台」。
+          </p>
         </div>
       </div>
     </section>

@@ -102,7 +102,12 @@ from modules.tasks import (
     wait_for_verify,
 )
 from modules.url_router import parse_url
-from modules.window_control import auto_hide_watch, is_window_hidden
+from modules.window_control import (
+    auto_hide_watch,
+    clear_active_page,
+    is_window_hidden,
+    set_active_page,
+)
 from modules.window_hotkey import WindowHotkey
 from modules.utils import (
     clear_cookies,
@@ -237,6 +242,7 @@ async def _main_impl(
         _on_new_page = None
         try:
             page, context = session.page, session.context
+            set_active_page(page, asyncio.get_running_loop())
 
             # 捕获课程流程中新开的测验页面(如课堂测验跳转的新标签页), 自动作答
             def _on_new_page(new_page):
@@ -530,6 +536,10 @@ async def _main_impl(
             if window_hotkey is not None:
                 window_hotkey.unregister()
                 window_hotkey = None
+            try:
+                clear_active_page(page)
+            except Exception:
+                pass
             # 任务结束时把播放窗口移回屏幕内, 避免用户以为程序卡住
             try:
                 if is_window_hidden(page):
