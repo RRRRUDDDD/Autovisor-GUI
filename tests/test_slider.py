@@ -375,7 +375,7 @@ class YidunAlphaSliderTests(unittest.TestCase):
 
         moved = []
 
-        async def _fake_move(_target, distance, bias=slider.GAP_BIAS_PX):
+        async def _fake_move(_target, distance, bias=slider.GAP_BIAS_PX, **_kwargs):
             moved.append((float(distance), float(bias)))
 
         # 1) used_dom=False 且存在 piece_offset=10（gap_x=150 -> drag_distance=140+GAP_BIAS_PX）

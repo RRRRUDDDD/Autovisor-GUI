@@ -13,6 +13,7 @@ from modules.captcha_common import (
     drag_element_horizontally,
     fetch_image_bytes,
     gen_track,  # noqa: F401  兼容导出供测试与外部调用方复用
+    get_mouse,
     image_to_display_point,
     is_failure_tip,
     iter_targets,
@@ -496,12 +497,110 @@ async def progress_img(page: Page, modules: list[ModuleType] | None = None):
     return gap_x, gap_y
 
 
-async def move_slider(page: Page, distance, bias=GAP_BIAS_PX):
-    """按浏览器显示坐标拖动滑块。"""
+async def _jigsaw_left(target):
+    """读取拼图前景(img.yidun_jigsaw)当前的页面横坐标, 用于拖动落点闭环。"""
+    try:
+        locator = await _visible_locator(target, YIDUN_BLOCK_SELECTOR)
+        if locator is None:
+            return None
+        box = await locator.bounding_box()
+        return float(box["x"]) if box else None
+    except Exception:
+        return None
+
+
+async def drag_slider_to_target(
+    target,
+    slider_el,
+    distance: float,
+    target_piece_x: float,
+    *,
+    approach_range: tuple[float, float] = (40.0, 80.0),
+    tolerance_px: float = 1.2,
+    max_fixups: int = 3,
+) -> None:
+    """拖动滑块, 并在 mouse.up 之前按拼图实际坐标闭环修正落点。
+
+    DOM 换算得到的位移与拼图真实位移存在几像素偏差, 而易盾判定窗口很小
+    (实测落点偏 +5.7px 判失败、+2.2px 判通过), 因此松手前读取 ``img.yidun_jigsaw``
+    的实时位置, 按本次拖动实测的位移比例把残差收敛到 ``tolerance_px`` 以内再松手。
+    """
+    box = await slider_el.bounding_box()
+    if not box:
+        raise TimeoutError("yidun slider not found")
+    mouse = get_mouse(target)
+    start_x = box["x"] + box["width"] / 2
+    start_y = box["y"] + box["height"] / 2
+    piece_x0 = await _jigsaw_left(target)
+
+    await mouse.move(
+        start_x - random.uniform(*approach_range),
+        start_y + random.uniform(-6, 6),
+    )
+    await asyncio.sleep(random.uniform(0.08, 0.16))
+    await mouse.move(start_x, start_y)
+    await asyncio.sleep(random.uniform(0.10, 0.20))
+    await mouse.down()
+    await asyncio.sleep(random.uniform(0.08, 0.16))
+
+    x = start_x
+    for dx, dy, delay in gen_track(distance):
+        x += dx
+        await mouse.move(x, start_y + dy)
+        await asyncio.sleep(delay / 1000)
+    await asyncio.sleep(0.08)
+
+    ratio = None
+    moved = x - start_x
+    piece_x1 = await _jigsaw_left(target)
+    if piece_x0 is not None and piece_x1 is not None and moved > 1.0:
+        observed = (piece_x1 - piece_x0) / moved
+        if 0.3 <= observed <= 2.0:
+            ratio = observed
+
+    for _ in range(max_fixups):
+        piece_x = await _jigsaw_left(target)
+        if piece_x is None:
+            break
+        error = float(target_piece_x) - piece_x
+        if abs(error) <= tolerance_px:
+            break
+        step = error / ratio if ratio else error
+        step = max(-60.0, min(60.0, step))
+        x += step
+        await mouse.move(x, start_y + random.uniform(-1.0, 1.0))
+        await asyncio.sleep(random.uniform(0.05, 0.10))
+        piece_after = await _jigsaw_left(target)
+        if piece_after is not None and abs(step) > 0.5:
+            measured = (piece_after - piece_x) / step
+            if 0.3 <= measured <= 2.0:
+                ratio = measured
+
+    piece_final = await _jigsaw_left(target)
+    if piece_final is not None:
+        logger.debug(
+            f"滑块落点闭环: 目标x={float(target_piece_x):.1f}px, 松手前x={piece_final:.1f}px, "
+            f"残差={piece_final - float(target_piece_x):+.1f}px, 拖动比例={ratio or 0:.3f}"
+        )
+
+    await asyncio.sleep(random.uniform(0.08, 0.15))
+    await mouse.up()
+
+
+async def move_slider(
+    page: Page,
+    distance,
+    bias=GAP_BIAS_PX,
+    target_piece_x: float | None = None,
+):
+    """按浏览器显示坐标拖动滑块; 给定 target_piece_x 时按拼图实际位置闭环修正落点。"""
     slider_el = await _visible_locator(page, YIDUN_SLIDER_SELECTOR)
     if slider_el is None:
         raise TimeoutError("yidun slider not found")
     total_distance = max(0.0, float(distance) + float(bias))
+    if target_piece_x is not None:
+        await drag_slider_to_target(page, slider_el, total_distance, float(target_piece_x))
+        return
     await drag_element_horizontally(
         page,
         slider_el,
@@ -522,6 +621,10 @@ async def solve_yidun(
             gap_x, _, drag_distance, used_dom, score = await _measure_yidun_puzzle(
                 target, modules=modules
             )
+            bg_box = await _optional_box(target, YIDUN_BG_SELECTOR)
+            target_piece_x = (
+                float(bg_box["x"]) + float(gap_x) if bg_box else None
+            )
             if used_dom:
                 probe = (0.0, 2.0, -2.0, 4.0)[min(attempt - 1, 3)]
                 clamped_distance = max(0.0, float(drag_distance) + probe)
@@ -530,7 +633,12 @@ async def solve_yidun(
                     f"微调={probe:+.1f}px, 实际位移={clamped_distance:.1f}px, score={score:.3f}"
                 )
                 logger.info(f"第{attempt}次尝试过滑块验证...")
-                await move_slider(target, clamped_distance, bias=0.0)
+                await move_slider(
+                    target,
+                    clamped_distance,
+                    bias=0.0,
+                    target_piece_x=target_piece_x,
+                )
             else:
                 # 无法获取完整 DOM 轨道尺寸时保留 piece_offset 扣除后的基线位移再叠加回退偏移。
                 base_distance = max(0.0, float(drag_distance) - float(GAP_BIAS_PX))
@@ -544,7 +652,9 @@ async def solve_yidun(
                     f"回退补偿={bias}px, score={score:.3f}"
                 )
                 logger.info(f"第{attempt}次尝试过滑块验证...")
-                await move_slider(target, base_distance, bias)
+                await move_slider(
+                    target, base_distance, bias, target_piece_x=target_piece_x
+                )
             if await _wait_verify_result(target):
                 logger.info("滑块验证已成功通过.")
                 logger.event("滑块验证", 结果="通过", 尝试=attempt, 缺口=f"{gap_x:.1f}px")

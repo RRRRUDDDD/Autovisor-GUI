@@ -264,6 +264,146 @@ class CaptchaGuardTests(unittest.TestCase):
         solve.assert_not_awaited()
 
 
+    def test_resubmits_login_when_captcha_closes_after_failure(self):
+        page = _FakePage()
+        log = _FakeLog()
+        state = {"visible": False}
+        resubmit = mock.AsyncMock()
+        solve_calls = []
+
+        async def _resubmit(_page, _user, _pwd):
+            state["visible"] = True
+
+        resubmit.side_effect = _resubmit
+
+        async def _solve(_page, _modules, **_kwargs):
+            solve_calls.append(1)
+            page.url = "https://www.zhihuishu.com/"
+            return True
+
+        async def _visible(_page):
+            return state["visible"]
+
+        async def _main():
+            first = asyncio.create_task(asyncio.sleep(0, result=False))
+            await first
+            await auth_flow._guard_login_captcha(
+                page,
+                None,
+                first_task=first,
+                config=SimpleNamespace(username="u", password="p"),
+                max_rounds=2,
+                max_submits=2,
+                poll_seconds=0.01,
+            )
+
+        with (
+            mock.patch.object(auth_flow, "_get_logger", return_value=log),
+            mock.patch.object(auth_flow, "captcha_visible", side_effect=_visible),
+            mock.patch.object(auth_flow, "slider_verify", side_effect=_solve),
+            mock.patch.object(
+                auth_flow, "perform_password_login", new=resubmit
+            ),
+        ):
+            asyncio.run(_main())
+
+        resubmit.assert_awaited_once_with(page, "u", "p")
+        self.assertEqual(len(solve_calls), 1)
+        self.assertTrue(any(name == "登录重试" for name, _ in log.events))
+
+    def test_raises_when_submit_budget_exhausted(self):
+        page = _FakePage()
+        resubmit = mock.AsyncMock()
+
+        async def _main():
+            first = asyncio.create_task(asyncio.sleep(0, result=False))
+            await first
+            with self.assertRaises(auth_flow.CaptchaBlockedError) as ctx:
+                await auth_flow._guard_login_captcha(
+                    page,
+                    None,
+                    first_task=first,
+                    config=SimpleNamespace(username="u", password="p"),
+                    max_rounds=2,
+                    max_submits=1,
+                    poll_seconds=0.01,
+                )
+            return str(ctx.exception)
+
+        with (
+            mock.patch.object(auth_flow, "_get_logger", return_value=_FakeLog()),
+            mock.patch.object(
+                auth_flow, "captcha_visible", new=mock.AsyncMock(return_value=False)
+            ),
+            mock.patch.object(
+                auth_flow, "perform_password_login", new=resubmit
+            ),
+        ):
+            message = asyncio.run(_main())
+        resubmit.assert_not_awaited()
+        self.assertIn("未通过", message)
+
+    def test_raises_when_resubmit_produces_no_captcha(self):
+        page = _FakePage()
+        resubmit = mock.AsyncMock()
+
+        async def _main():
+            first = asyncio.create_task(asyncio.sleep(0, result=False))
+            await first
+            with self.assertRaises(auth_flow.CaptchaBlockedError) as ctx:
+                await auth_flow._guard_login_captcha(
+                    page,
+                    None,
+                    first_task=first,
+                    config=SimpleNamespace(username="u", password="p"),
+                    max_rounds=2,
+                    max_submits=3,
+                    poll_seconds=0.01,
+                )
+            return str(ctx.exception)
+
+        with (
+            mock.patch.object(auth_flow, "_get_logger", return_value=_FakeLog()),
+            mock.patch.object(
+                auth_flow, "captcha_visible", new=mock.AsyncMock(return_value=False)
+            ),
+            mock.patch.object(
+                auth_flow, "perform_password_login", new=resubmit
+            ),
+            mock.patch.object(auth_flow, "CAPTCHA_GUARD_RESUBMIT_WAIT_SECONDS", 0.05),
+        ):
+            message = asyncio.run(_main())
+        resubmit.assert_awaited_once()
+        self.assertIn("重新提交", message)
+
+    def test_raises_when_credentials_missing_for_resubmit(self):
+        page = _FakePage()
+
+        async def _main():
+            first = asyncio.create_task(asyncio.sleep(0, result=False))
+            await first
+            with self.assertRaises(auth_flow.CaptchaBlockedError) as ctx:
+                await auth_flow._guard_login_captcha(
+                    page,
+                    None,
+                    first_task=first,
+                    config=None,
+                    max_rounds=2,
+                    max_submits=3,
+                    poll_seconds=0.01,
+                )
+            return str(ctx.exception)
+
+        with (
+            mock.patch.object(auth_flow, "_get_logger", return_value=_FakeLog()),
+            mock.patch.object(
+                auth_flow, "captcha_visible", new=mock.AsyncMock(return_value=False)
+            ),
+        ):
+            message = asyncio.run(_main())
+        self.assertIn("缺少账号密码", message)
+
+
 class AutoLoginCaptchaBlockedTests(unittest.TestCase):
     def test_fails_fast_without_waiting_full_timeout(self):
         async def _never_complete(_page, timeout=None):

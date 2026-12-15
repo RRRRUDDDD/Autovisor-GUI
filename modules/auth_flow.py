@@ -31,12 +31,15 @@ from modules.zhs_api import SessionStatus, ZhsApiClient
 
 # 运行期间周期性落盘 Cookies 的间隔(秒): 服务器中途续期后, 崩溃/断电也不丢凭证
 COOKIE_SYNC_INTERVAL_SECONDS = 300
-# 安全验证弹窗守护: 首轮滑块任务结束后弹窗仍在/再次出现时自动续跑,
-# 轮次用尽立即失败并保留诊断截图, 不再干等到登录超时才退出。
+# 安全验证弹窗守护: 首轮滑块任务结束后弹窗仍在/再次出现时自动续跑;
+# 自动验证失败后易盾会收起浮层, 此时重新提交登录表单换取新的验证(有次数上限);
+# 轮次/提交次数用尽立即失败并保留诊断截图, 不再干等到登录超时才退出。
 CAPTCHA_GUARD_POLL_SECONDS = 0.8
-CAPTCHA_GUARD_MAX_ROUNDS = 2
+CAPTCHA_GUARD_MAX_ROUNDS = 5
+CAPTCHA_GUARD_MAX_SUBMITS = 5
 CAPTCHA_GUARD_ROUND_TIMEOUT_SECONDS = 45.0
 CAPTCHA_GUARD_APPEAR_TIMEOUT_MS = 8_000
+CAPTCHA_GUARD_RESUBMIT_WAIT_SECONDS = 12.0
 
 _logger = Logger()
 _saved_cookies_sig = None
@@ -222,7 +225,22 @@ async def report_login_error_later(
     if detail:
         log.warn(f"登录未完成, 页面提示: {detail}", shift=True)
     else:
-        log.warn("登录未完成, 请检查账号密码是否正确, 或在浏览器中手动登录.", shift=True)
+        log.warn(
+            "登录未完成: 账号密码有误或安全验证未通过, 请查看日志或在浏览器中手动完成登录.",
+            shift=True,
+        )
+
+
+async def _run_captcha_round(page: Page, modules) -> bool:
+    """守护协程发起的一轮自动验证(带单轮超时)。"""
+    return await asyncio.wait_for(
+        slider_verify(
+            page,
+            modules,
+            appear_timeout_ms=CAPTCHA_GUARD_APPEAR_TIMEOUT_MS,
+        ),
+        timeout=CAPTCHA_GUARD_ROUND_TIMEOUT_SECONDS,
+    )
 
 
 async def _guard_login_captcha(
@@ -230,57 +248,110 @@ async def _guard_login_captcha(
     modules,
     *,
     first_task: asyncio.Task | None = None,
+    config=None,
     max_rounds: int | None = None,
+    max_submits: int | None = None,
     poll_seconds: float | None = None,
 ) -> None:
-    """登录等待期间闭环处理安全验证弹窗。
+    """登录等待期间闭环处理安全验证。
 
-    提交表单后由 ``auto_login`` 启动首轮滑块任务, 本协程负责"弹窗消失后又出现"的续跑:
-    首轮结束后弹窗仍在时再跑一轮, 最多 ``max_rounds`` 轮; 单轮超时、异常或返回 False
-    立即判定被弹窗阻断, 让 ``auto_login`` 快速失败并保留诊断截图; 一旦离开登录页立刻结束。
+    提交表单后由 ``auto_login`` 启动首轮滑块任务, 本协程随后负责三件事:
+    1. 弹窗仍在/再次出现 -> 续跑自动验证(最多 ``max_rounds`` 轮);
+    2. 自动验证失败但易盾已收起弹窗 -> 重新提交登录表单换取新的验证
+       (最多提交 ``max_submits`` 次, 含首轮);
+    3. 轮次/提交次数用尽, 或重提后既未跳转也未出现安全验证 -> 抛
+       ``CaptchaBlockedError`` 快速失败, 由 ``auto_login`` 采集诊断截图。
+    一旦页面离开登录域名立刻结束。
     """
     log = _get_logger()
     rounds_limit = CAPTCHA_GUARD_MAX_ROUNDS if max_rounds is None else int(max_rounds)
+    submits_limit = (
+        CAPTCHA_GUARD_MAX_SUBMITS if max_submits is None else int(max_submits)
+    )
     interval = (
         CAPTCHA_GUARD_POLL_SECONDS if poll_seconds is None else float(poll_seconds)
     )
+
     rounds = 0
+    submits = 1
+    task = first_task
+    task_from_guard = False
+    resubmit_deadline = None
     while True:
         await asyncio.sleep(interval)
         if not is_login_page(page.url):
             return
-        if first_task is not None and not first_task.done():
+        if task is not None and not task.done():
             continue
-        if not await captcha_visible(page):
+
+        result = None
+        from_guard = False
+        if task is not None:
+            from_guard = task_from_guard
+            cancelled = task.cancelled()
+            exc = None if cancelled else task.exception()
+            if from_guard and exc is not None:
+                if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+                    raise CaptchaBlockedError(
+                        "单轮自动验证超时, 页面仍停留在安全验证弹窗", rounds=rounds
+                    ) from None
+                raise CaptchaBlockedError(
+                    f"单轮自动验证异常({type(exc).__name__})", rounds=rounds
+                ) from exc
+            if cancelled:
+                result = None
+            elif exc is not None:
+                result = False
+            else:
+                result = bool(task.result())
+            task = None
+            task_from_guard = False
+
+        visible = await captcha_visible(page)
+        if visible:
+            resubmit_deadline = None
+            if result is False and from_guard:
+                raise CaptchaBlockedError(
+                    "自动验证未能通过页面上的安全验证弹窗", rounds=rounds
+                )
+            if rounds >= rounds_limit:
+                raise CaptchaBlockedError(
+                    f"安全验证弹窗持续存在, 已连续自动验证 {rounds} 轮", rounds=rounds
+                )
+            rounds += 1
+            log.event("滑块任务", 状态="续跑", 轮次=rounds)
+            task = asyncio.create_task(_run_captcha_round(page, modules))
+            task_from_guard = True
             continue
-        if rounds >= rounds_limit:
+
+        if result is False:
+            # 自动验证失败且易盾已收起浮层: 重新提交登录表单, 触发一次新的验证
+            if submits >= submits_limit:
+                raise CaptchaBlockedError(
+                    f"自动验证连续 {submits} 次未通过, 安全验证弹窗已关闭且登录未完成",
+                    rounds=rounds,
+                )
+            username = getattr(config, "username", "") if config is not None else ""
+            password = getattr(config, "password", "") if config is not None else ""
+            if not username or not password:
+                raise CaptchaBlockedError(
+                    "自动验证未通过且安全验证弹窗已关闭, 缺少账号密码无法重新提交登录",
+                    rounds=rounds,
+                )
+            submits += 1
+            log.event("登录重试", 状态="重新提交表单", 次数=submits)
+            try:
+                await perform_password_login(page, username, password)
+            except Exception as exc:
+                raise CaptchaBlockedError(
+                    f"重新提交登录表单失败({type(exc).__name__})", rounds=rounds
+                ) from exc
+            resubmit_deadline = time.monotonic() + CAPTCHA_GUARD_RESUBMIT_WAIT_SECONDS
+            continue
+
+        if resubmit_deadline is not None and time.monotonic() >= resubmit_deadline:
             raise CaptchaBlockedError(
-                f"安全验证弹窗持续存在, 已连续自动验证 {rounds} 轮", rounds=rounds
-            )
-        rounds += 1
-        log.event("滑块任务", 状态="续跑", 轮次=rounds)
-        try:
-            solved = await asyncio.wait_for(
-                slider_verify(
-                    page,
-                    modules,
-                    appear_timeout_ms=CAPTCHA_GUARD_APPEAR_TIMEOUT_MS,
-                ),
-                timeout=CAPTCHA_GUARD_ROUND_TIMEOUT_SECONDS,
-            )
-        except asyncio.CancelledError:
-            raise
-        except (asyncio.TimeoutError, TimeoutError):
-            raise CaptchaBlockedError(
-                "单轮自动验证超时, 页面仍停留在安全验证弹窗", rounds=rounds
-            ) from None
-        except Exception as exc:
-            raise CaptchaBlockedError(
-                f"单轮自动验证异常({type(exc).__name__})", rounds=rounds
-            ) from exc
-        if not solved:
-            raise CaptchaBlockedError(
-                "自动验证未能通过页面上的安全验证弹窗", rounds=rounds
+                "重新提交登录表单后既未跳转也未出现安全验证", rounds=rounds
             )
 
 
@@ -372,7 +443,9 @@ async def auto_login(
     )
     guard_task = (
         asyncio.create_task(
-            _guard_login_captcha(page, modules, first_task=captcha_task)
+            _guard_login_captcha(
+                page, modules, first_task=captcha_task, config=config
+            )
         )
         if config.enableAutoCaptcha
         else None
