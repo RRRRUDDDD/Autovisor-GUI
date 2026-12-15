@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Loader2,
   ArrowLeft,
@@ -23,6 +23,7 @@ import ExecutionLog from './ExecutionLog';
 import { ScheduledShutdownBanner, ShutdownStatusText } from './ShutdownBanner';
 import { diagnoseAttention, diagnoseRunError } from '../lib/errorDiagnosis';
 import { useRunState } from '../lib/runStateStore';
+import { tauriApi } from '../lib/tauriApi';
 
 const EMPTY_LOGS = [];
 const EMPTY_COMPLETED_LESSONS = [];
@@ -83,6 +84,8 @@ const ProgressView = memo(function ProgressView({
   const runState = runStateProp !== undefined ? runStateProp : storeRunState;
   const [stopConfirming, setStopConfirming] = useState(false);
   const [showErrorDetail, setShowErrorDetail] = useState(false);
+  const [windowState, setWindowState] = useState({ available: false, hidden: false });
+  const [windowBusy, setWindowBusy] = useState(false);
   const stopConfirmTimer = useRef(null);
 
   const status = runState?.status || 'idle';
@@ -98,6 +101,48 @@ const ProgressView = memo(function ProgressView({
     () => (status === 'running' ? diagnoseAttention(runState?.needsAttention) : null),
     [status, runState?.needsAttention]
   );
+
+  useEffect(() => {
+    if (!running) {
+      setWindowState({ available: false, hidden: false });
+      return undefined;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const state = await tauriApi.browserWindow('status');
+        if (!cancelled && state) {
+          setWindowState({
+            available: Boolean(state.available),
+            hidden: Boolean(state.hidden),
+          });
+        }
+      } catch {
+        /* 窗口状态轮询失败不影响主流程 */
+      }
+    };
+    void poll();
+    const timer = setInterval(poll, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [running]);
+
+  const togglePlaybackWindow = useCallback(async () => {
+    if (windowBusy || !windowState.available) return;
+    setWindowBusy(true);
+    try {
+      const state = await tauriApi.browserWindow(windowState.hidden ? 'show' : 'hide');
+      if (state) {
+        setWindowState({ available: Boolean(state.available), hidden: Boolean(state.hidden) });
+      }
+    } catch {
+      /* 忽略瞬态失败, 下一轮轮询会纠正 */
+    } finally {
+      setWindowBusy(false);
+    }
+  }, [windowBusy, windowState.available, windowState.hidden]);
 
   useEffect(() => {
     return () => {
@@ -528,6 +573,53 @@ const ProgressView = memo(function ProgressView({
               {runState?.progressDesc || '课时播放进度'}
             </p>
 
+            {/* 掌握度达标进度：避免"学习进度 100%"被误读成整门课完成 */}
+            {(() => {
+              const total = Number(runState?.masteryTotal || 0);
+              const done = Number(runState?.masteryDone || 0);
+              const percent = Number(runState?.masteryPercent || 0);
+              const average = runState?.masteryAverage;
+              const target = Number(config?.masteryTarget ?? 100);
+              const known = total > 0;
+              return (
+                <div className="mt-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-on-surface">掌握度达标</span>
+                    <span className="tnum text-on-surface-variant">
+                      {known ? (
+                        <>
+                          {done} / {total} ·{' '}
+                          <strong className="font-semibold text-primary">
+                            {Math.round(percent)}%
+                          </strong>
+                        </>
+                      ) : (
+                        <span className="text-on-surface-variant/80">资源阶段结束后统计</span>
+                      )}
+                    </span>
+                  </div>
+                  <div
+                    className="h-2 w-full overflow-hidden rounded-full bg-surface-container-highest"
+                    role="progressbar"
+                    aria-label="掌握度达标进度"
+                    aria-valuenow={known ? Math.round(percent) : 0}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
+                    <div
+                      className="h-full rounded-full bg-primary transition-[width] duration-500 ease-m3"
+                      style={{ width: `${known ? Math.max(0, Math.min(100, percent)) : 0}%` }}
+                    />
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-on-surface-variant">
+                    {known
+                      ? `${typeof average === 'number' ? `平均掌握度 ${average}% · ` : ''}目标 ${target}%`
+                      : '100% 只代表视频/文档刷完，掌握度还没统计'}
+                  </p>
+                </div>
+              );
+            })()}
+
             {/* 正在学习的课程 / 课时 */}
             {running && (runState?.currentCourse || runState?.currentLesson) && (
               <div className="mt-4 flex items-start gap-3 rounded-2xl bg-primary-container/55 p-4 text-on-primary-container">
@@ -558,6 +650,43 @@ const ProgressView = memo(function ProgressView({
                     <p className="mt-1 text-[11px] opacity-75">目录适配：{runState.catalogType}</p>
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* 播放窗口可见性: 不上 GUI 也能用 Ctrl+Alt+H 切换 */}
+            {running && (
+              <div className="mt-4 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 rounded-2xl bg-surface-container px-3.5 py-2.5">
+                  <span className="flex min-w-0 items-center gap-2 text-xs text-on-surface-variant">
+                    <MonitorPlay className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      播放窗口 ·{' '}
+                      <strong className="font-semibold text-on-surface">
+                        {windowState.hidden ? '屏幕外' : '前台'}
+                      </strong>
+                    </span>
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="tonal"
+                    onClick={() => void togglePlaybackWindow()}
+                    disabled={!windowState.available || windowBusy}
+                  >
+                    {windowBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <MonitorPlay className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {windowState.hidden ? '显示窗口' : '移出屏幕'}
+                  </Button>
+                </div>
+                <p className="px-1 text-[11px] leading-relaxed text-on-surface-variant">
+                  {Number(config?.autoHideOnBlurSeconds) > 0
+                    ? `失焦且窗口不可见 ${Math.round(Number(config.autoHideOnBlurSeconds) / 60)} 分钟后自动移出`
+                    : '不会自动移出'}
+                  <span className="mx-1.5 opacity-60">·</span>
+                  快捷键 Ctrl+Alt+H 随时切换
+                </p>
               </div>
             )}
 

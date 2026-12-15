@@ -314,3 +314,25 @@ class WindowControlTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AutoHideOnBlurTests(unittest.TestCase):
+    """失焦自动移出的判定规则: 只有「非前台 + 已遮挡/最小化」才计时."""
+
+    def test_foreground_never_auto_hides(self):
+        from modules.window_control import should_auto_hide
+
+        self.assertFalse(should_auto_hide(True, False, False))
+        self.assertFalse(should_auto_hide(True, True, True))
+
+    def test_visible_window_never_auto_hides(self):
+        from modules.window_control import should_auto_hide
+
+        # 双屏并排 / 半遮挡: 窗口仍可见, 不移出
+        self.assertFalse(should_auto_hide(False, False, False))
+
+    def test_minimized_or_covered_counts(self):
+        from modules.window_control import should_auto_hide
+
+        self.assertTrue(should_auto_hide(False, True, False))
+        self.assertTrue(should_auto_hide(False, False, True))

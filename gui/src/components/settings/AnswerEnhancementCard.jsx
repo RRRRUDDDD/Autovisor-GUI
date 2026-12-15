@@ -3,6 +3,7 @@ import { Check, Download, Loader2, PlugZap, RefreshCw, Sparkles, Trash2 } from '
 import Button from '../ui/Button';
 import Input from '../ui/Input';
 import Label from '../ui/Label';
+import InfoHint from '../ui/InfoHint';
 import NumberInput from '../ui/NumberInput';
 import Switch from '../ui/Switch';
 import {
@@ -269,9 +270,15 @@ export default function AnswerEnhancementCard({
             {showMasteryTarget && (
               <div className="my-2 space-y-2 rounded-2xl bg-surface-container px-4 py-3.5 animate-fade-in">
                 <div className="flex items-center justify-between">
-                  <Label htmlFor="masteryTarget" className="text-on-surface">
-                    掌握度目标（%）
-                  </Label>
+                  <div className="flex items-center gap-1.5">
+                    <Label htmlFor="masteryTarget" className="text-on-surface">
+                      掌握度目标（%）
+                    </Label>
+                    <InfoHint
+                      label="掌握度目标说明"
+                      text="目标越高越严格：设 100 时，平台给 96/97 分的知识点也会被算作未达标、反复重刷；设 96 可以让这类知识点算达标。App 里的「熟练度」是平台聚合值，是否完成以 App 为准。"
+                    />
+                  </div>
                   <span className="rounded-full bg-tertiary-container px-2.5 py-0.5 font-mono text-xs font-semibold text-on-tertiary-container tnum">
                     {Math.round(Number(config.masteryTarget) || 100)}%
                   </span>

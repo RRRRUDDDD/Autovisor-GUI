@@ -17,6 +17,9 @@ import {
 import Button from '../ui/Button';
 import ManualCourseAddForm from './ManualCourseAddForm';
 import { detectCourseType } from '../../lib/configModel';
+import { masteryRecordFor, resolveCourseBadges } from '../../lib/courseMastery';
+import InfoHint from '../ui/InfoHint';
+import { tauriApi } from '../../lib/tauriApi';
 
 export default function CourseQueuePanel({
   courses,
@@ -30,6 +33,20 @@ export default function CourseQueuePanel({
 }) {
   const [query, setQuery] = useState('');
   const [showManualAdd, setShowManualAdd] = useState(false);
+  const [masteryPayload, setMasteryPayload] = useState(null);
+
+  useEffect(() => {
+    let alive = true;
+    tauriApi
+      .getCourseMastery()
+      .then((payload) => {
+        if (alive) setMasteryPayload(payload || null);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [taskRunning, refreshingCourses]);
 
   const courseIndexMap = useMemo(() => {
     const map = new Map();
@@ -237,7 +254,19 @@ export default function CourseQueuePanel({
           {filteredCourses.map((course) => {
             const realIndex = courseIndexMap.get(course.id) ?? -1;
             const courseType = detectCourseType(course.url);
-            const isDone = course.progress === '100%' || course.progress === '已完成';
+            const courseTypeLabel = course.courseType || courseType.label;
+            // 掌握度只对 AI 智慧课有意义, 其它课程不显示这个徽章
+            const isMasteryCourse = courseTypeLabel === 'AI 智慧课';
+            const badges = resolveCourseBadges(
+              course.progress,
+              masteryRecordFor(masteryPayload, course.url)
+            );
+            const badgeCls = (tone) =>
+              tone === 'success'
+                ? 'bg-success-container text-on-success-container'
+                : tone === 'warning'
+                  ? 'bg-warning-container text-on-warning-container'
+                  : 'bg-surface-container-highest text-on-surface-variant';
             return (
               <li key={course.id}>
                 <div
@@ -280,16 +309,30 @@ export default function CourseQueuePanel({
                       >
                         {course.courseType || courseType.label}
                       </span>
-                      {course.progress && (
+                      {badges.resource.label && (
                         <span
-                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium tnum ${
-                            isDone
-                              ? 'bg-success-container text-on-success-container'
-                              : 'bg-surface-container-highest text-on-surface-variant'
-                          }`}
+                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium tnum ${badgeCls(
+                            badges.resource.tone
+                          )}`}
                         >
-                          {isDone ? '已完成' : `进度 ${course.progress}`}
+                          {badges.resource.label}
                         </span>
+                      )}
+                      {isMasteryCourse && (
+                        <span
+                          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium tnum ${badgeCls(
+                            badges.mastery.tone
+                          )}`}
+                          title={badges.mastery.title || ''}
+                        >
+                          {badges.mastery.label}
+                        </span>
+                      )}
+                      {isMasteryCourse && (
+                        <InfoHint
+                          label="掌握度与 App 熟练度的区别"
+                          text="这里的掌握度 = 每个知识点是否达到目标的个数比例（如 60/70）。智慧树 App 里的「熟练度」是平台按其算法聚合的分值，两者口径不同，请以 App 显示为准。"
+                        />
                       )}
                       <span className="text-[11px] text-on-surface-variant/75 tnum">
                         #{realIndex + 1}

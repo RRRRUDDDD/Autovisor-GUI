@@ -81,6 +81,11 @@ pub fn parse_ini_str(content: &str) -> (AutovisorConfig, Vec<String>) {
             "script-option" => match key.as_str() {
                 "enableautocaptcha" => cfg.enable_auto_captcha = parse_bool(&val, true),
                 "enablehidewindow" => cfg.enable_hide_window = parse_bool(&val, true),
+                "autohideonblurseconds" => {
+                    cfg.auto_hide_on_blur_seconds =
+                        val.trim().parse::<u32>().unwrap_or(0).min(3600);
+                }
+                "fullresourcerecheck" => cfg.full_resource_recheck = parse_bool(&val, true),
                 "shutdownoncomplete" => cfg.shutdown_on_complete = parse_bool(&val, false),
                 "enabledebuglog" => cfg.enable_debug_log = parse_bool(&val, false),
                 "log_max_size_mb" => {
@@ -241,6 +246,16 @@ pub fn render_ini_str(cfg: &AutovisorConfig) -> String {
         format!("enableAutoCaptcha = {}", format_bool(cfg.enable_auto_captcha)),
         ";是否自动隐藏浏览器窗口(默认:True)".to_string(),
         format!("enableHideWindow = {}", format_bool(cfg.enable_hide_window)),
+        ";浏览器失焦多少秒后自动移出屏幕外(0=关闭; 仅当窗口被遮挡或最小化时计时, 双屏并排仍可见时不移出)".to_string(),
+        format!(
+            "autoHideOnBlurSeconds = {}",
+            cfg.auto_hide_on_blur_seconds.min(3600)
+        ),
+        ";AI智慧课: 是否每次都重新检查所有资源(关闭=只补查漏项, 已完成课程重跑更快)".to_string(),
+        format!(
+            "fullResourceRecheck = {}",
+            format_bool(cfg.full_resource_recheck)
+        ),
         ";刷课任务完成后自动关机(默认:False, 仅正常完成或达到课程时限时倒计时60秒关机, 手动停止/出错不关机)".to_string(),
         format!("shutdownOnComplete = {}", format_bool(cfg.shutdown_on_complete)),
         ";是否在桌面端实时输出 DEBUG 调试日志(默认:False)".to_string(),

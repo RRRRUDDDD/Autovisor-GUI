@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import sys
+import time
 import uuid
 import weakref
 
@@ -51,6 +52,7 @@ SW_RESTORE = 9
 
 HWND_TOP = 0
 GW_OWNER = 4
+GA_ROOT = 2
 
 SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
@@ -133,6 +135,12 @@ class _Win32Backend:
         user32.BringWindowToTop.restype = wintypes.BOOL
         user32.SetForegroundWindow.argtypes = [wintypes.HWND]
         user32.SetForegroundWindow.restype = wintypes.BOOL
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        user32.GetAncestor.restype = wintypes.HWND
+        user32.WindowFromPoint.argtypes = [wintypes.POINT]
+        user32.WindowFromPoint.restype = wintypes.HWND
         self._user32 = user32
 
     def is_window(self, hwnd: int) -> bool:
@@ -213,6 +221,16 @@ class _Win32Backend:
     def bring_to_foreground(self, hwnd: int) -> None:
         self._user32.BringWindowToTop(hwnd)
         self._user32.SetForegroundWindow(hwnd)
+
+    def get_foreground_hwnd(self) -> int:
+        return int(self._user32.GetForegroundWindow() or 0)
+
+    def get_root_window(self, hwnd: int) -> int:
+        root = int(self._user32.GetAncestor(hwnd, GA_ROOT) or 0)
+        return root or int(hwnd or 0)
+
+    def window_from_point(self, x: int, y: int) -> int:
+        return int(self._user32.WindowFromPoint(wintypes.POINT(int(x), int(y))) or 0)
 
 
 _default_backend: _Win32Backend | None = None
@@ -531,3 +549,162 @@ async def display_window(page: Page, backend=None) -> bool:
         state.hidden = False
         logger.info("播放窗口已自动前置.", shift=True)
         return True
+
+
+def should_auto_hide(foreground: bool, minimized: bool, covered: bool) -> bool:
+    """失焦自动移出条件: 不是前台, 且窗口已被遮挡或最小化.
+
+    只要窗口仍有一块可见(例如双屏并排、半遮挡), 就不自动移出, 避免把用户
+    正在看的画面突然收走.
+    """
+    return (not foreground) and (minimized or covered)
+
+
+def _is_covered_sync(backend, hwnd: int) -> bool:
+    rect = backend.get_window_rect(hwnd)
+    if rect is None or rect.width < 2 or rect.height < 2:
+        return False
+    root = backend.get_root_window(hwnd)
+    fractions = (0.2, 0.5, 0.8)
+    for fx in fractions:
+        for fy in fractions:
+            hit = backend.window_from_point(
+                int(rect.left + rect.width * fx), int(rect.top + rect.height * fy)
+            )
+            if hit and backend.get_root_window(hit) == root:
+                return False
+    return True
+
+
+async def is_browser_foreground(page: Page, backend=None) -> bool:
+    resolved = backend if backend is not None else _get_backend()
+    if resolved is None:
+        return True
+    hwnd = await get_browser_window(page, resolved)
+    if not hwnd:
+        return False
+    foreground = resolved.get_foreground_hwnd()
+    if not foreground:
+        return False
+    return resolved.get_root_window(foreground) == resolved.get_root_window(hwnd)
+
+
+async def is_browser_mostly_covered(page: Page, backend=None) -> bool:
+    """9 点采样判断浏览器窗口是否已被别的窗口完全盖住(双屏并排时返回 False)."""
+    resolved = backend if backend is not None else _get_backend()
+    if resolved is None:
+        return False
+    hwnd = await get_browser_window(page, resolved)
+    if not hwnd or not resolved.is_window(hwnd):
+        return False
+    return _is_covered_sync(resolved, hwnd)
+
+
+async def toggle_window(page: Page, backend=None) -> bool:
+    """在「屏幕外」与「前台」之间切换播放窗口."""
+    state = _get_state(page)
+    if state is not None and state.hidden:
+        return await display_window(page, backend)
+    return await hide_window(page, backend)
+
+
+async def auto_hide_watch(page: Page, config, log, poll_seconds: float = 2.0) -> None:
+    """失焦自动移出: 连续失焦且窗口不可见/最小化达到配置秒数后移出屏幕外.
+
+    - 由 config.autoHideOnBlurSeconds 控制, 0 表示关闭;
+    - 窗口仍可见(双屏并排/半遮挡)时不计时;
+    - 重新回到前台或已移出时计时清零.
+    """
+    limit = int(getattr(config, "autoHideOnBlurSeconds", 0) or 0)
+    if limit <= 0 or sys.platform != "win32":
+        return
+    backend = _get_backend()
+    if backend is None:
+        return
+    log.info(f"已启用失焦自动移出: 连续失焦 {limit} 秒且窗口被遮挡/最小化后移出屏幕外.")
+    blurred_since: float | None = None
+    while True:
+        await asyncio.sleep(poll_seconds)
+        try:
+            state = _get_state(page)
+            if state is not None and state.hidden:
+                blurred_since = None
+                continue
+            hwnd = await get_browser_window(page, backend)
+            if not hwnd or not backend.is_window(hwnd):
+                blurred_since = None
+                continue
+            foreground = backend.get_foreground_hwnd()
+            is_foreground = bool(foreground) and (
+                backend.get_root_window(foreground) == backend.get_root_window(hwnd)
+            )
+            minimized = backend.is_minimized(hwnd)
+            covered = False if (is_foreground or minimized) else _is_covered_sync(backend, hwnd)
+            if not should_auto_hide(is_foreground, minimized, covered):
+                blurred_since = None
+                continue
+            now = time.monotonic()
+            if blurred_since is None:
+                blurred_since = now
+                log.event("窗口失焦计时", 等待秒=limit)
+                continue
+            if now - blurred_since >= limit:
+                log.info("播放窗口已失焦且不可见, 自动移出屏幕外.")
+                log.event("窗口自动移出", 原因="失焦", 等待秒=limit)
+                await hide_window(page, backend)
+                blurred_since = None
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            blurred_since = None
+
+
+def is_window_hidden(page: Page) -> bool:
+    state = _get_state(page)
+    return bool(state is not None and state.hidden)
+
+
+# ---- 运行期活动页面登记(供 HTTP/Tauri 命令操作窗口) ----
+_active_page = None
+_active_loop = None
+
+
+def set_active_page(page: Page, loop=None) -> None:
+    global _active_page, _active_loop
+    _active_page = page
+    _active_loop = loop if loop is not None else asyncio.get_running_loop()
+
+
+def get_active_page():
+    return _active_page
+
+
+def get_active_loop():
+    return _active_loop
+
+
+def clear_active_page(page=None) -> None:
+    global _active_page, _active_loop
+    if page is None or _active_page is page:
+        _active_page = None
+        _active_loop = None
+
+
+def window_snapshot() -> dict:
+    """同步返回当前播放窗口状态, 供 /api/window 与前端轮询使用."""
+    page = _active_page
+    if page is None:
+        return {"available": False, "hidden": False, "foreground": False}
+    backend = _get_backend()
+    state = _get_state(page)
+    if backend is None or state is None or not state.hwnd:
+        return {"available": True, "hidden": bool(state and state.hidden), "foreground": False}
+    foreground = backend.get_foreground_hwnd()
+    is_foreground = bool(foreground) and (
+        backend.get_root_window(foreground) == backend.get_root_window(state.hwnd)
+    )
+    return {
+        "available": True,
+        "hidden": bool(state.hidden),
+        "foreground": bool(is_foreground),
+    }
