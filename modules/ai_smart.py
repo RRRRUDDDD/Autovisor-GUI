@@ -19,16 +19,20 @@ AI_SMART_HOST = "ai-smart-course-student-pro.zhihuishu.com"
 # 避免已完成课程每次重跑都把 95 个知识点全量再扫一遍.
 _last_run_checked: set[str] = set()
 _last_run_failed: set[str] = set()
+_last_run_uncertain: set[str] = set()
 
 
-def get_last_run_summary() -> tuple[set[str], set[str]]:
-    return set(_last_run_checked), set(_last_run_failed)
+def get_last_run_summary() -> tuple[set[str], set[str], set[str]]:
+    return set(_last_run_checked), set(_last_run_failed), set(_last_run_uncertain)
 
 
-def _record_run_summary(checked: set[str], failed: set[str]) -> None:
-    global _last_run_checked, _last_run_failed
+def _record_run_summary(
+    checked: set[str], failed: set[str], uncertain: set[str] | None = None
+) -> None:
+    global _last_run_checked, _last_run_failed, _last_run_uncertain
     _last_run_checked = set(checked)
     _last_run_failed = set(failed)
+    _last_run_uncertain = set(uncertain or ())
 KNOWLEDGE_CONTENT = ".knowledge-content"
 MODULE_ITEM = ".knowledge-content > div[id^='knowledgeItem-']"
 UNIT_ITEM = ":scope > .content-list > .conlist-sub-content"
@@ -1013,6 +1017,9 @@ async def run_ai_smart_course(
 
     logger.info(f"ai-smart 待核对子项目: {len(pending)} 个")
     failed: list[AiSmartTarget] = []
+    # 「点开但没有资源区」的节点属于不确定项: 第二阶段的补齐可能还能查出东西,
+    # 不能因为第一遍跳过了就不再复核。
+    uncertain: list[AiSmartTarget] = []
     for index, target in enumerate(pending, 1):
         if _time_limit_reached(config, started_at):
             return CourseOutcome.TIME_LIMIT
@@ -1033,6 +1040,7 @@ async def run_ai_smart_course(
                 continue
             if status == "no_resources":
                 logger.warn(f"该知识点没有资源区(复习题类), 跳过: {target.label}", shift=True)
+                uncertain.append(target)
                 continue
             resources = await list_required_resources(page)
             if not resources:
@@ -1093,9 +1101,13 @@ async def run_ai_smart_course(
         logger.warn(f"仍有 {len(failed)} 个 ai-smart 子项目未完成.", shift=True)
         for target in failed:
             logger.warn(f"- {target.label}", shift=True)
-        _record_run_summary({t.title for t in pending}, {t.title for t in failed})
+        _record_run_summary(
+            {t.title for t in pending}, {t.title for t in failed}, {t.title for t in uncertain}
+        )
         return CourseOutcome.FAILED
     logger.info("ai-smart 课程全部必学资源已处理完成!", shift=True)
     logger.event("ai-smart 课程完成", 模式="学习")
-    _record_run_summary({t.title for t in pending}, set())
+    _record_run_summary(
+        {t.title for t in pending}, set(), {t.title for t in uncertain}
+    )
     return CourseOutcome.COMPLETED

@@ -80,20 +80,26 @@ async def _try_build_resource_api(page: Page, config, build_api_fn, logger):
 
 
 def _nodes_pending_recheck(
-    nodes: list[dict], checked_names: set[str], failed_names: set[str] | None = None
+    nodes: list[dict],
+    checked_names: set[str],
+    failed_names: set[str] | None = None,
+    uncertain_names: set[str] | None = None,
 ) -> list[dict]:
     """「必学资源补齐」只补查上一轮没核对过的知识点.
 
     第一遍 run_ai_smart_course 已经逐个点开核对过全部知识点, 第二阶段只是
-    兜底「大纲漏项」(如绪论/default 单元)。没有漏项时不需要把整门课再扫一遍。
+    兜底「大纲漏项」(如绪论/default 单元)。保守策略:
+    - 只有平台节点数与第一遍核对数一致时才跳过;
+    - 第一遍失败的、以及「点开没有资源区」的不确定节点, 仍然复核。
     """
     if not checked_names:
         return list(nodes)
     failed = set(failed_names or ())
+    uncertain = set(uncertain_names or ())
     pending: list[dict] = []
     for node in nodes:
         name = str(node.get("name") or "").strip()
-        if not name or name in failed:
+        if not name or name in failed or name in uncertain:
             pending.append(node)
             continue
         if name in checked_names:
@@ -128,10 +134,12 @@ async def run_resources_stage(
     if not getattr(config, "fullResourceRecheck", False):
         from modules import ai_smart as _ai_smart
 
-        checked_names, failed_names = _ai_smart.get_last_run_summary()
-        if checked_names:
+        checked_names, failed_names, uncertain_names = _ai_smart.get_last_run_summary()
+        if checked_names and len(checked_names) == len(nodes):
             before = len(nodes)
-            nodes = _nodes_pending_recheck(nodes, checked_names, failed_names)
+            nodes = _nodes_pending_recheck(
+                nodes, checked_names, failed_names, uncertain_names
+            )
             skipped = before - len(nodes)
             if skipped > 0:
                 logger.info(
@@ -140,6 +148,11 @@ async def run_resources_stage(
             if not nodes:
                 logger.info("全部知识点已在上一步核对完毕, 跳过重复补齐.")
                 return {}
+        elif checked_names:
+            logger.info(
+                f"知识点数量不一致(平台 {len(nodes)} / 上一步 {len(checked_names)}), "
+                "本次仍做全量复核."
+            )
 
     started_at = time.monotonic()
     total_done = total_failed = 0

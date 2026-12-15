@@ -15,10 +15,12 @@ class ResourceRecheckSelectionTests(unittest.TestCase):
         pending = _nodes_pending_recheck(nodes, {"知识点A", "知识点C"})
         self.assertEqual([n["name"] for n in pending], ["绪论"])
 
-    def test_keeps_failed_nodes_for_retry(self):
-        nodes = [{"name": "知识点A"}, {"name": "知识点B"}]
-        pending = _nodes_pending_recheck(nodes, {"知识点A", "知识点B"}, {"知识点B"})
-        self.assertEqual([n["name"] for n in pending], ["知识点B"])
+    def test_keeps_failed_and_uncertain_nodes(self):
+        nodes = [{"name": "知识点A"}, {"name": "知识点B"}, {"name": "知识点C"}]
+        pending = _nodes_pending_recheck(
+            nodes, {"知识点A", "知识点B", "知识点C"}, {"知识点B"}, {"知识点C"}
+        )
+        self.assertEqual([n["name"] for n in pending], ["知识点B", "知识点C"])
 
     def test_empty_checked_set_falls_back_to_full_scan(self):
         nodes = [{"name": "知识点A"}]
