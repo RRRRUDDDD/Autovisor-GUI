@@ -18,6 +18,7 @@ import Button from '../ui/Button';
 import ManualCourseAddForm from './ManualCourseAddForm';
 import { detectCourseType } from '../../lib/configModel';
 import { masteryRecordFor, resolveCourseBadges } from '../../lib/courseMastery';
+import InfoHint from '../ui/InfoHint';
 import { tauriApi } from '../../lib/tauriApi';
 
 export default function CourseQueuePanel({
@@ -326,6 +327,12 @@ export default function CourseQueuePanel({
                         >
                           {badges.mastery.label}
                         </span>
+                      )}
+                      {isMasteryCourse && (
+                        <InfoHint
+                          label="掌握度与 App 熟练度的区别"
+                          text="这里的掌握度 = 每个知识点是否达到目标的个数比例（如 60/70）。智慧树 App 里的「熟练度」是平台按其算法聚合的分值，两者口径不同，请以 App 显示为准。"
+                        />
                       )}
                       <span className="text-[11px] text-on-surface-variant/75 tnum">
                         #{realIndex + 1}
