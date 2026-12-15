@@ -587,6 +587,25 @@ async def run_mastery_stage(page: Page, course_url: str, config, logger) -> dict
     return summary
 
 
+def _mastery_counts(summary: dict, target: int) -> tuple[int, int, int]:
+    """统计 (达标数, 应刷总数, 免考数).
+
+    口径: 达标 = 本轮刷到达标的 + 读出来本来就达标的(被跳过但 mastery>=target);
+    应刷总数 = 参与统计的知识点(排除免考)。
+    """
+    records = list(summary.get("done") or []) + list(summary.get("failed") or [])
+    skipped = list(summary.get("skipped") or [])
+    free = [item for item in skipped if item.get("reason") == "免考"]
+    graded = [item for item in skipped if item.get("reason") != "免考"]
+
+    def _reached(value) -> bool:
+        return isinstance(value, (int, float)) and value >= target
+
+    done = sum(1 for item in records if _reached(item.get("after")))
+    done += sum(1 for item in graded if _reached(item.get("mastery")))
+    return done, len(records) + len(graded), len(free)
+
+
 def _record_course_mastery(course_url: str, summary: dict, target: int, logger) -> None:
     """把本轮掌握度结果写入 data/course_mastery.json, 供 GUI 课程卡片显示.
 
@@ -594,18 +613,18 @@ def _record_course_mastery(course_url: str, summary: dict, target: int, logger) 
     这里记录真实掌握度, 卡片据此区分「资源已完成」和「真正完成」。
     """
     try:
-        done = len(summary.get("done") or [])
-        failed = len(summary.get("failed") or [])
-        skipped = summary.get("skipped") or []
-        skipped_free = sum(1 for item in skipped if item.get("reason") == "免考")
-        graded = [item for item in skipped if item.get("reason") != "免考"]
-        total = done + failed + len(graded)
+        done, total, skipped_free = _mastery_counts(summary, target)
         if total <= 0:
             return
         percents = [
             float(item["after"])
             for item in (summary.get("done") or []) + (summary.get("failed") or [])
             if isinstance(item.get("after"), (int, float))
+        ]
+        graded = [
+            item
+            for item in (summary.get("skipped") or [])
+            if item.get("reason") != "免考"
         ]
         percents += [
             float(item["mastery"])
