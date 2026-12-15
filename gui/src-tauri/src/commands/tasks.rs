@@ -97,6 +97,8 @@ pub fn get_course_mastery() -> Result<serde_json::Value, AppError> {
     }
     let text = std::fs::read_to_string(&path)
         .map_err(|err| AppError::Config(format!("读取掌握度记录失败: {err}")))?;
-    serde_json::from_str(&text)
+    // 兼容被外部编辑器写成 UTF-8 BOM 的文件(例如用 PowerShell 改过)
+    let text = text.trim_start_matches('\u{feff}');
+    serde_json::from_str(text)
         .map_err(|err| AppError::Config(format!("解析掌握度记录失败: {err}")))
 }

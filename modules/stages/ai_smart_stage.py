@@ -692,7 +692,7 @@ def _record_course_mastery(course_url: str, summary: dict, target: int, logger) 
         payload = {}
         if path.is_file():
             try:
-                payload = json.loads(path.read_text(encoding="utf-8")) or {}
+                payload = json.loads(path.read_text(encoding="utf-8-sig")) or {}
             except Exception:
                 payload = {}
         key = str(course_url or "").strip()
