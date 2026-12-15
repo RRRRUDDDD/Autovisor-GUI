@@ -79,6 +79,29 @@ async def _try_build_resource_api(page: Page, config, build_api_fn, logger):
         return None
 
 
+def _nodes_pending_recheck(
+    nodes: list[dict], checked_names: set[str], failed_names: set[str] | None = None
+) -> list[dict]:
+    """「必学资源补齐」只补查上一轮没核对过的知识点.
+
+    第一遍 run_ai_smart_course 已经逐个点开核对过全部知识点, 第二阶段只是
+    兜底「大纲漏项」(如绪论/default 单元)。没有漏项时不需要把整门课再扫一遍。
+    """
+    if not checked_names:
+        return list(nodes)
+    failed = set(failed_names or ())
+    pending: list[dict] = []
+    for node in nodes:
+        name = str(node.get("name") or "").strip()
+        if not name or name in failed:
+            pending.append(node)
+            continue
+        if name in checked_names:
+            continue
+        pending.append(node)
+    return pending
+
+
 async def run_resources_stage(
     page: Page, course_url: str, config, logger, playback_enabled
 ) -> dict:
@@ -99,6 +122,25 @@ async def run_resources_stage(
     payload = await enum_fn(page, course_url)
     nodes = list(payload.get("nodes") or [])
     logger.event("资源补齐范围", 知识点=len(nodes))
+
+    # 第一遍已逐个核对过的知识点不再重复扫; 只补查漏项/失败项。
+    # 设置 fullResourceRecheck=True 时退回旧的"全量复核"行为。
+    if not getattr(config, "fullResourceRecheck", False):
+        from modules import ai_smart as _ai_smart
+
+        checked_names, failed_names = _ai_smart.get_last_run_summary()
+        if checked_names:
+            before = len(nodes)
+            nodes = _nodes_pending_recheck(nodes, checked_names, failed_names)
+            skipped = before - len(nodes)
+            if skipped > 0:
+                logger.info(
+                    f"跳过 {skipped} 个已在上一步核对过的知识点, 只补查 {len(nodes)} 个."
+                )
+            if not nodes:
+                logger.info("全部知识点已在上一步核对完毕, 跳过重复补齐.")
+                return {}
+
     started_at = time.monotonic()
     total_done = total_failed = 0
     api = await _try_build_resource_api(page, config, build_api_fn, logger)

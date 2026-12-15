@@ -14,6 +14,21 @@ from modules.utils import get_video_attr
 
 
 AI_SMART_HOST = "ai-smart-course-student-pro.zhihuishu.com"
+
+# 上一轮已经逐个核对过的知识点标题, 供后续「必学资源补齐」阶段做差集,
+# 避免已完成课程每次重跑都把 95 个知识点全量再扫一遍.
+_last_run_checked: set[str] = set()
+_last_run_failed: set[str] = set()
+
+
+def get_last_run_summary() -> tuple[set[str], set[str]]:
+    return set(_last_run_checked), set(_last_run_failed)
+
+
+def _record_run_summary(checked: set[str], failed: set[str]) -> None:
+    global _last_run_checked, _last_run_failed
+    _last_run_checked = set(checked)
+    _last_run_failed = set(failed)
 KNOWLEDGE_CONTENT = ".knowledge-content"
 MODULE_ITEM = ".knowledge-content > div[id^='knowledgeItem-']"
 UNIT_ITEM = ":scope > .content-list > .conlist-sub-content"
@@ -1078,7 +1093,9 @@ async def run_ai_smart_course(
         logger.warn(f"仍有 {len(failed)} 个 ai-smart 子项目未完成.", shift=True)
         for target in failed:
             logger.warn(f"- {target.label}", shift=True)
+        _record_run_summary({t.title for t in pending}, {t.title for t in failed})
         return CourseOutcome.FAILED
     logger.info("ai-smart 课程全部必学资源已处理完成!", shift=True)
     logger.event("ai-smart 课程完成", 模式="学习")
+    _record_run_summary({t.title for t in pending}, set())
     return CourseOutcome.COMPLETED

@@ -72,6 +72,10 @@ class Config:
                 'script-option', 'autoHideOnBlurSeconds', 0, min_value=0
             )
             self.autoHideOnBlurSeconds = min(self.autoHideOnBlurSeconds, 3600)
+            # AI 智慧课: 资源阶段是否每次都全量复核(默认 False, 只补查上一轮没核对过的知识点)
+            self.fullResourceRecheck = self.get_bool_field(
+                'script-option', 'fullResourceRecheck', fallback=False
+            )
             self.enableDebugLog = self.get_bool_field('script-option', 'enableDebugLog', fallback=False)
             # 日志生产化选项(体积轮转/保留期/文件数/压缩归档, 与 Rust config_ini.rs 保持整数类型与边界一致)
             self.log_max_size_mb = self._safe_get_int('script-option', 'log_max_size_mb', 10, min_value=1)
