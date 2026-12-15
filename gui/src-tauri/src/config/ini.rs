@@ -85,6 +85,7 @@ pub fn parse_ini_str(content: &str) -> (AutovisorConfig, Vec<String>) {
                     cfg.auto_hide_on_blur_seconds =
                         val.trim().parse::<u32>().unwrap_or(0).min(3600);
                 }
+                "fullresourcerecheck" => cfg.full_resource_recheck = parse_bool(&val, true),
                 "shutdownoncomplete" => cfg.shutdown_on_complete = parse_bool(&val, false),
                 "enabledebuglog" => cfg.enable_debug_log = parse_bool(&val, false),
                 "log_max_size_mb" => {
@@ -249,6 +250,11 @@ pub fn render_ini_str(cfg: &AutovisorConfig) -> String {
         format!(
             "autoHideOnBlurSeconds = {}",
             cfg.auto_hide_on_blur_seconds.min(3600)
+        ),
+        ";AI智慧课: 是否每次都重新检查所有资源(关闭=只补查漏项, 已完成课程重跑更快)".to_string(),
+        format!(
+            "fullResourceRecheck = {}",
+            format_bool(cfg.full_resource_recheck)
         ),
         ";刷课任务完成后自动关机(默认:False, 仅正常完成或达到课程时限时倒计时60秒关机, 手动停止/出错不关机)".to_string(),
         format!("shutdownOnComplete = {}", format_bool(cfg.shutdown_on_complete)),

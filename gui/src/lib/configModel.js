@@ -135,6 +135,7 @@ export function defaultConfig() {
     enableAutoCaptcha: true,
     enableHideWindow: true,
     autoHideOnBlurSeconds: 0,
+    fullResourceRecheck: true,
     shutdownOnComplete: false,
     enableDebugLog: false,
     notificationProvider: 'Windows',
@@ -364,6 +365,8 @@ export function normalizeConfig(raw) {
       raw.autoHideOnBlurSeconds !== undefined
         ? Math.max(0, Math.min(3600, Number(raw.autoHideOnBlurSeconds) || 0))
         : 0,
+    fullResourceRecheck:
+      raw.fullResourceRecheck !== undefined ? Boolean(raw.fullResourceRecheck) : true,
     shutdownOnComplete: Boolean(raw.shutdownOnComplete),
     enableDebugLog: Boolean(raw.enableDebugLog),
     notificationProvider:

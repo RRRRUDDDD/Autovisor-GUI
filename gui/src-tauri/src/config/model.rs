@@ -82,6 +82,8 @@ pub struct AutovisorConfig {
     pub enable_hide_window: bool,
     #[serde(default)]
     pub auto_hide_on_blur_seconds: u32,
+    #[serde(default = "default_true")]
+    pub full_resource_recheck: bool,
     #[serde(default)]
     pub shutdown_on_complete: bool,
     #[serde(default)]
@@ -175,6 +177,7 @@ impl Default for AutovisorConfig {
             enable_auto_captcha: true,
             enable_hide_window: true,
             auto_hide_on_blur_seconds: 0,
+            full_resource_recheck: true,
             shutdown_on_complete: false,
             enable_debug_log: false,
             notification_provider: default_notification_provider(),

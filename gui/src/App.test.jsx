@@ -53,6 +53,7 @@ describe('App UI flows', () => {
       'enableAutoCaptcha',
       'soundOff',
       'enableHideWindow',
+      'fullResourceRecheck',
       'shutdownOnComplete',
     ]);
     fireEvent.click(screen.getByRole('checkbox', { name: /复习模式（刷习惯分）/ }));
