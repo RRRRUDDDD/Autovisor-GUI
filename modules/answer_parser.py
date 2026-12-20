@@ -16,8 +16,26 @@ _LETTER_TOKEN_RE = re.compile(r"^[A-H](?:[A-H])*$", re.IGNORECASE)
 _LETTER_ANSWER_RE = re.compile(
     r"(?:答案|正确选项|选择|应选|选)\s*(?:是|为)?\s*[:：]?\s*([A-Ha-h]{1,8})"
 )
+_SEPARATED_LETTERS_RE = re.compile(
+    r"^[A-Ha-h](?:[\s,，、;/|+]+[A-Ha-h])*$"
+)
+_OPTION_PREFIX_RE = re.compile(
+    r"^(?:[\(（\[]?[A-Ha-h][\)）\]]?\s*[\.、．:：\)）\]]\s*)(.+)$"
+)
+_JUDGE_ANSWER_RE = re.compile(
+    r"(?:答案|结论|判断|结果|说法)\s*(?:是|为)?\s*[:：]?\s*"
+    r"(正确|错误|对|错|是|否|true|false|yes|no|√|✓|×|✗|✕)",
+    re.IGNORECASE,
+)
 _FILL_RE = re.compile(r"FILL\s*[:：]\s*(.+)", re.IGNORECASE | re.DOTALL)
 _LETTERS = "ABCDEFGH"
+
+_TRUE_TOKENS = frozenset(
+    {"对", "正确", "是", "√", "✓", "true", "t", "yes", "right", "对的", "正确的"}
+)
+_FALSE_TOKENS = frozenset(
+    {"错", "错误", "否", "×", "✗", "✕", "false", "f", "no", "wrong", "错的", "错误的"}
+)
 
 
 class QuestionType(IntEnum):
@@ -96,7 +114,11 @@ def parse_answer_ids(text: str | None) -> list:
     for item in data:
         if isinstance(item, dict) and item.get("id") is not None:
             ids.append(item["id"])
-        elif isinstance(item, (int, str)) and str(item).strip():
+        elif (
+            isinstance(item, (int, str))
+            and not isinstance(item, bool)
+            and str(item).strip()
+        ):
             ids.append(item)
     return ids
 
@@ -106,6 +128,81 @@ def _plain_html(html_text) -> str:
     return text or re.sub(r"<[^>]+>", " ", str(html_text or "")).strip()
 
 
+def _strip_option_prefix(text: str) -> str:
+    cleaned = str(text or "").strip()
+    match = _OPTION_PREFIX_RE.match(cleaned)
+    if match:
+        tail = match.group(1).strip()
+        if tail:
+            return tail
+    return cleaned
+
+
+def _judge_polarity(text: str | None) -> bool | None:
+    cleaned = _strip_option_prefix(_plain_html(text))
+    token = re.sub(r"\s+", "", cleaned).lower().strip("。；;.!！?？:：()（）[]【】'\"`")
+    if not token:
+        return None
+    if token in _TRUE_TOKENS:
+        return True
+    if token in _FALSE_TOKENS:
+        return False
+    return None
+
+
+def _judge_polarity_map(options: list[dict]) -> dict[bool, str]:
+    """当选项明确构成唯一的一正一负判断题选项时，返回 {True: id, False: id}。"""
+    buckets: dict[bool, list[str]] = {True: [], False: []}
+    for option in options:
+        pol = _judge_polarity(option.get("content"))
+        if pol is not None:
+            buckets[pol].append(str(option["id"]))
+    if len(buckets[True]) == 1 and len(buckets[False]) == 1:
+        return {True: buckets[True][0], False: buckets[False][0]}
+    return {}
+
+
+def parse_judge_answer(text: str | None, option_texts: list[str]) -> list[int]:
+    """从裸文本或 ```answer``` 块中按判断题极性（对/错/正确/错误/True/False）匹配选项下标。"""
+    if len(option_texts) < 2:
+        return []
+    synthetic = [
+        {"id": str(idx), "content": opt} for idx, opt in enumerate(option_texts)
+    ]
+    pol_map = _judge_polarity_map(synthetic)
+    if not pol_map:
+        return []
+
+    block = extract_answer_block(text)
+    if not block:
+        return []
+    cleaned = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", block).strip()
+    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+    for cand in [cleaned, *reversed(lines)]:
+        pol = _judge_polarity(cand)
+        if pol is not None:
+            return [int(pol_map[pol])]
+        match = _JUDGE_ANSWER_RE.search(cand)
+        if match:
+            pol = _judge_polarity(match.group(1))
+            if pol is not None:
+                return [int(pol_map[pol])]
+    return []
+
+
+def _extract_dict_choice_value(item: dict):
+    for key in ("id", "content", "answer"):
+        if key not in item:
+            continue
+        candidate = item.get(key)
+        if candidate is None:
+            continue
+        if isinstance(candidate, str) and not candidate.strip():
+            continue
+        return candidate
+    return None
+
+
 def parse_homework_answer(text: str, question: dict) -> tuple[list, list]:
     """解析作业/考试模型回复，返回 (选项 ID 列表, 填空文本列表)。"""
     data = parse_json_list(text, allow_literal_eval=False)
@@ -113,37 +210,77 @@ def parse_homework_answer(text: str, question: dict) -> tuple[list, list]:
         return [], []
     options = question.get("options") or []
     by_id = {str(option["id"]): str(option["id"]) for option in options}
-    by_text = {_plain_html(option.get("content")): str(option["id"]) for option in options}
-    if question.get("type") == QuestionType.FILL:
+    by_text: dict[str, str] = {}
+    by_stripped_text: dict[str, str] = {}
+    stripped_counts: dict[str, int] = {}
+    for option in options:
+        opt_id = str(option["id"])
+        plain = _plain_html(option.get("content"))
+        if plain:
+            by_text[plain] = opt_id
+            stripped = _strip_option_prefix(plain)
+            if stripped:
+                stripped_counts[stripped] = stripped_counts.get(stripped, 0) + 1
+                by_stripped_text[stripped] = opt_id
+    by_stripped_text = {
+        k: v for k, v in by_stripped_text.items() if stripped_counts.get(k) == 1
+    }
+
+    qtype = question.get("type")
+    if qtype == QuestionType.FILL:
         values = []
         for item in data:
             if isinstance(item, dict):
                 item = item.get("content") or item.get("text") or item.get("answer")
-            cleaned = str(item or "").strip()
+            cleaned = "" if item is None else str(item).strip()
             if cleaned:
                 values.append(cleaned)
         return [], values
 
+    judge_map = (
+        _judge_polarity_map(options)
+        if (qtype == QuestionType.JUDGE or len(options) == 2)
+        else {}
+    )
+
     selected: list[str] = []
     for item in data:
-        value = item
-        if isinstance(item, dict):
-            value = item.get("id") or item.get("content") or item.get("answer")
-        token = str(value or "").strip()
+        value = _extract_dict_choice_value(item) if isinstance(item, dict) else item
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            target = judge_map.get(value) if judge_map else None
+            if target and target not in selected:
+                selected.append(target)
+            continue
+        token = str(value).strip()
         if not token:
             continue
+        stripped_token = _strip_option_prefix(token)
         if token in by_id:
             target = by_id[token]
         elif token in by_text:
             target = by_text[token]
-        elif re.fullmatch(r"[A-Ha-h]+", token) and len(token) <= len(options):
-            for char in token.upper():
+        elif stripped_token in by_stripped_text:
+            target = by_stripped_text[stripped_token]
+        elif (
+            (
+                re.fullmatch(r"[A-Ha-h]+", token)
+                or _SEPARATED_LETTERS_RE.fullmatch(token)
+            )
+            and all(
+                _LETTERS.index(char) < len(options)
+                for char in re.findall(r"[A-Ha-h]", token.upper())
+            )
+        ):
+            for char in re.findall(r"[A-Ha-h]", token.upper()):
                 idx = _LETTERS.index(char)
-                if idx < len(options):
-                    ident = str(options[idx]["id"])
-                    if ident not in selected:
-                        selected.append(ident)
+                ident = str(options[idx]["id"])
+                if ident not in selected:
+                    selected.append(ident)
             continue
+        elif judge_map and _judge_polarity(token) is not None:
+            target = judge_map.get(_judge_polarity(token))
         elif token.isdigit() and 0 < int(token) <= len(options):
             target = str(options[int(token) - 1]["id"])
         else:

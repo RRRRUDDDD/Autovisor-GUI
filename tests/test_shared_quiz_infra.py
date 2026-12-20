@@ -69,6 +69,30 @@ class AnswerParserTests(unittest.TestCase):
             {"type": 1, "options": [{"id": "101", "content": "甲"}, {"id": "102", "content": "乙"}]},
         )
         self.assertEqual((ids, fills), (["102"], []))
+        ids0, fills0 = parse_homework_answer(
+            '```answer\n[{"id": 0}, {"id": 2}]\n```',
+            {
+                "type": 2,
+                "options": [
+                    {"id": "0", "content": "A. 选项甲"},
+                    {"id": "1", "content": "B. 选项乙"},
+                    {"id": "2", "content": "C. 选项丙"},
+                ],
+            },
+        )
+        self.assertEqual((ids0, fills0), (["0", "2"], []))
+        ids_sep, _ = parse_homework_answer(
+            '```answer\n["A、C"]\n```',
+            {
+                "type": 2,
+                "options": [
+                    {"id": "0", "content": "A. 选项甲"},
+                    {"id": "1", "content": "B. 选项乙"},
+                    {"id": "2", "content": "C. 选项丙"},
+                ],
+            },
+        )
+        self.assertEqual(ids_sep, ["0", "2"])
 
 
 class AnswerServiceAndExamApiTests(unittest.TestCase):

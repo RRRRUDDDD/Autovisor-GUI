@@ -16,7 +16,7 @@ from modules.question_bank import (
     QuestionBankResult,
     normalize_question_bank_mode,
 )
-from modules.text_utils import compact_text, loose_key, similarity
+from modules.text_utils import brief, compact_text, loose_key, similarity
 
 logger = Logger()
 
@@ -517,5 +517,6 @@ class LlmCircuitBreaker:
             result = validate(raw) if callable(validate) else raw
             if result:
                 return name, result
-            logger.debug(f"{name} 返回结果无效, 继续兜底.")
+            raw_preview = brief(str(raw), 160) if raw is not None else "None"
+            logger.debug(f"{name} 返回结果无效, 继续兜底. 原始回复={raw_preview}")
         raise ValueError(f"AI 未给出有效的{fail_log_prefix}结果")

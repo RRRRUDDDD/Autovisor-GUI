@@ -80,12 +80,30 @@ class HikeHomeworkHelpersTest(unittest.TestCase):
     def test_parse_ai_reply_for_choices_and_fills(self):
         opts = ["A. 选项一", "B. 选项二", "C. 选项三"]
         self.assertEqual(
+            hike_homework.parse_hike_ai_reply('```answer\n[{"id": 0}]\n```', "single", opts),
+            ([0], []),
+        )
+        self.assertEqual(
+            hike_homework.parse_hike_ai_reply('```answer\n[0]\n```', "single", opts),
+            ([0], []),
+        )
+        self.assertEqual(
             hike_homework.parse_hike_ai_reply('```answer\n[{"id": 1}]\n```', "single", opts),
             ([1], []),
         )
         self.assertEqual(
+            hike_homework.parse_hike_ai_reply(
+                '```answer\n[{"id": 0}, {"id": 2}]\n```', "multiple", opts
+            ),
+            ([0, 2], []),
+        )
+        self.assertEqual(
             hike_homework.parse_hike_ai_reply("AC", "multiple", opts),
             ([0, 2], []),
+        )
+        self.assertEqual(
+            hike_homework.parse_hike_ai_reply('```answer\n["选项一"]\n```', "single", opts),
+            ([0], []),
         )
         self.assertEqual(
             hike_homework.parse_hike_ai_reply(
@@ -96,6 +114,37 @@ class HikeHomeworkHelpersTest(unittest.TestCase):
         self.assertEqual(
             hike_homework.parse_hike_ai_reply("FILL: 牛顿第二定律", "fill", [], fill_count=1),
             ([], ["牛顿第二定律"]),
+        )
+
+    def test_parse_ai_reply_for_judge_polarity_and_id_zero(self):
+        judge_opts = ["A. 对", "B. 错"]
+        self.assertEqual(
+            hike_homework.parse_hike_ai_reply('```answer\n[{"id": 0}]\n```', "judge", judge_opts),
+            ([0], []),
+        )
+        self.assertEqual(
+            hike_homework.parse_hike_ai_reply('```answer\n["正确"]\n```', "judge", judge_opts),
+            ([0], []),
+        )
+        self.assertEqual(
+            hike_homework.parse_hike_ai_reply('```answer\n["错误"]\n```', "judge", judge_opts),
+            ([1], []),
+        )
+        self.assertEqual(
+            hike_homework.parse_hike_ai_reply('```answer\n[true]\n```', "judge", judge_opts),
+            ([0], []),
+        )
+        self.assertEqual(
+            hike_homework.parse_hike_ai_reply('```answer\n["F"]\n```', "judge", judge_opts),
+            ([1], []),
+        )
+        self.assertEqual(
+            hike_homework.parse_hike_ai_reply("答案：正确", "judge", judge_opts),
+            ([0], []),
+        )
+        self.assertEqual(
+            hike_homework.parse_hike_ai_reply("本题说法错误", "judge", judge_opts),
+            ([1], []),
         )
 
     def test_question_needs_vision(self):
@@ -366,6 +415,53 @@ class HikeHomeworkFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats["answered"], 0)
         self.assertFalse(stats["submitted"])
         save_submit.assert_not_awaited()
+
+    async def test_custom_llm_fallback_passes_proxy_and_resolves_option_a(self):
+        q1 = _FakeQuestionHandle(
+            {
+                "questionId": "4001",
+                "typeText": "1.判断题",
+                "title": "中国特色社会主义理论体系的开篇之作是邓小平理论。",
+                "options": [
+                    {"idx": 0, "text": "A. 对", "checked": False, "inputType": "radio", "hasImage": False},
+                    {"idx": 1, "text": "B. 错", "checked": False, "inputType": "radio", "hasImage": False},
+                ],
+                "fillCount": 0,
+                "hasAnswer": False,
+                "hasImage": False,
+                "stemHasImage": False,
+                "optionEmptyWithImage": False,
+            }
+        )
+        captured_kwargs = {}
+
+        def fake_chat_sync(_prompt, **kwargs):
+            captured_kwargs.update(kwargs)
+            return '```answer\n[{"id": 0}]\n```'
+
+        fake_bank = MagicMock()
+        fake_bank.query_result.return_value = None
+
+        with (
+            patch.object(hike_homework.llm, "enabled", return_value=True),
+            patch.object(hike_homework.llm, "provider_label", return_value="DeepSeek"),
+            patch.object(hike_homework.llm, "chat_sync", side_effect=fake_chat_sync),
+        ):
+            idxs, fills, source = await hike_homework._solve_question(
+                q1,
+                q1.info,
+                "judge",
+                bank_helper=fake_bank,
+                llm_breaker=hike_homework.LlmCircuitBreaker(),
+                zhidao_answerer=lambda _p: "无法解析的内容",
+                proxy="http://127.0.0.1:7890",
+            )
+
+        self.assertEqual(idxs, [0])
+        self.assertEqual(fills, [])
+        self.assertEqual(source, "DeepSeek")
+        self.assertEqual(captured_kwargs.get("proxy"), "http://127.0.0.1:7890")
+        self.assertTrue(captured_kwargs.get("stream"))
 
     async def test_homework_facade_and_quiz_page_capture_dispatch_to_hike_engine(self):
         hike_handler = AsyncMock(return_value={"ok": 2, "fill": 0, "fail": 0, "answered": 2, "submitted": False})

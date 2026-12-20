@@ -23,6 +23,7 @@ from modules.answer_parser import (
     QuestionType,
     extract_answer_block,
     parse_homework_answer,
+    parse_judge_answer,
     parse_vision_answer,
 )
 from modules.answer_service import LlmCircuitBreaker, QuestionBankHelper
@@ -434,6 +435,11 @@ def parse_hike_ai_reply(
     if vision_idxs:
         return (vision_idxs[:1] if qtype in ("single", "judge") else vision_idxs), []
 
+    if qtype == "judge" or len(option_texts) == 2:
+        judge_idxs = parse_judge_answer(text, option_texts)
+        if judge_idxs:
+            return judge_idxs[:1], []
+
     fallback_idxs = llm.to_indexes(strip_think_tags(text), option_texts)
     if fallback_idxs:
         return (fallback_idxs[:1] if qtype in ("single", "judge") else fallback_idxs), []
@@ -704,7 +710,7 @@ async def _solve_question(
         providers.append(
             (
                 llm.provider_label(),
-                lambda: llm.chat_sync(prompt, json_mode=False, stream=True),
+                lambda: llm.chat_sync(prompt, json_mode=False, proxy=proxy, stream=True),
                 True,
             )
         )

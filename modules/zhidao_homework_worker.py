@@ -296,7 +296,11 @@ def build_homework_prompt(
         lines.append("选项：")
         for idx, option in enumerate(question["options"]):
             letter = _LETTERS[idx] if idx < len(_LETTERS) else str(idx + 1)
-            lines.append(f"{letter}. {_plain(option.get('content'))} (id={option['id']})")
+            opt_text = _plain(option.get("content"))
+            if re.match(rf"^{re.escape(letter)}[\.、．:：\)\]]\s*", opt_text, re.IGNORECASE):
+                lines.append(f"{opt_text} (id={option['id']})")
+            else:
+                lines.append(f"{letter}. {opt_text} (id={option['id']})")
     if excluded:
         texts = [
             f"{ident}:{_plain(option_map[ident].get('content'))}"
@@ -335,6 +339,10 @@ def build_homework_prompt(
     if qtype == 3:
         lines.append(
             '只输出 markdown 代码块：```answer\n["答案一", "答案二"]\n```，不要解释。'
+        )
+    elif qtype == 2:
+        lines.append(
+            '只输出 markdown 代码块（多选题请列出全部正确选项）：```answer\n[{"id": 选项id1}, {"id": 选项id2}]\n```，不要解释。'
         )
     else:
         lines.append(
