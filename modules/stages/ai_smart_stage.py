@@ -540,7 +540,9 @@ async def run_learn_page_route(
         logger.warn("learnPage 链接缺少 courseId/nodeUid/classId, 已跳过.")
         return {}
     learn_url = build_url_fn(course_id, node_uid, class_id)
-    if not getattr(config, "reviewMode", False):
+    if getattr(config, "quizOnlyMode", False):
+        logger.info("做题模式下跳过知识点资源播放，直接进入接口考试...")
+    elif not getattr(config, "reviewMode", False):
         result = await complete_fn(
             page, learn_url, config, logger, playback_enabled, time.monotonic()
         )

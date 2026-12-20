@@ -180,6 +180,18 @@ describe('ProgressView', () => {
     );
     expect(screen.getByLabelText('掌握度达标进度')).toBeTruthy();
 
+    // AI-smart quizOnlyMode -> visible and displays quiz-only status
+    rerender(
+      <ProgressView
+        runState={{ ...baseState, catalogType: 'ai-smart', quizOnlyMode: true, masteryTotal: 0 }}
+        config={defaultConfig()}
+        onBack={vi.fn()}
+      />
+    );
+    expect(screen.getByText('做题模式进度监控（仅作业/考试）')).toBeTruthy();
+    expect(screen.getByText('做题中')).toBeTruthy();
+    expect(screen.getByLabelText('掌握度达标进度')).toBeTruthy();
+
     // Non-AI-smart with masteryTotal > 0 -> visible
     rerender(
       <ProgressView

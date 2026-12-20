@@ -40,6 +40,7 @@ def default_run_state() -> dict:
         "status": "idle",  # idle | running | stopping | completed | time_limit | error | cancelled
         "mode": "study",
         "reviewMode": False,
+        "quizOnlyMode": False,
         "shutdownOnComplete": False,
         "shutdown": None,
         "startedAt": None,

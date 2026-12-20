@@ -24,6 +24,7 @@ CATALOG_URL = "https://studyvideoh5.zhihuishu.com/stuStudy?recruitAndCourseId=ab
 def _config(**overrides):
     values = {
         "reviewMode": False,
+        "quizOnlyMode": False,
         "enableExamApi": True,
         "enableFormalExamApi": True,
         "enablePptReference": True,
@@ -851,6 +852,148 @@ class ZhidaoSharedCourseAssessmentTests(unittest.IsolatedAsyncioTestCase):
 
         skipped_fail = await _run_main_with(CourseOutcome.FAILED, review_mode=False)
         skipped_fail.assert_not_awaited()
+
+    async def test_main_quiz_only_mode_skips_playback_and_runs_assessments(self):
+        from contextlib import ExitStack
+
+        async def _run_quiz_only(url, *, review_mode=False):
+            page = MagicMock()
+            page.url = url
+            page.goto = AsyncMock()
+            page.wait_for_timeout = AsyncMock()
+            page.evaluate = AsyncMock(return_value=None)
+
+            context = MagicMock()
+            context.on = MagicMock()
+            context.cookies = AsyncMock(return_value=[])
+            session = MagicMock()
+            session.page = page
+            session.context = context
+            session.close = AsyncMock()
+
+            pw_cm = MagicMock()
+            pw_cm.__aenter__ = AsyncMock(return_value=MagicMock())
+            pw_cm.__aexit__ = AsyncMock(return_value=False)
+
+            async def _idle(*_a, **_kw):
+                await asyncio.sleep(60)
+
+            cfg = _config(
+                course_urls=[url],
+                enableAutoCaptcha=False,
+                attach_existing_chrome=False,
+                enableZhidaoQuiz=False,
+                enableHideWindow=False,
+                enableHomeworkApi=True,
+                enableFormalExamApi=True,
+                enableExamApi=True,
+                enableMastery=True,
+                reviewMode=review_mode,
+                quizOnlyMode=True,
+                username="",
+                password="",
+            )
+            detect_catalog = AsyncMock()
+            optimize_page = AsyncMock()
+            run_course_mock = AsyncMock()
+            run_ai_smart = AsyncMock()
+            run_resources = AsyncMock()
+            run_exam = AsyncMock(return_value={})
+            run_mastery = AsyncMock(return_value={})
+            run_assessment = AsyncMock(return_value={})
+            notifier = MagicMock()
+            notifier.notify_finish = AsyncMock()
+            notifier.notify_error = AsyncMock()
+            notifier.notify_verify = AsyncMock()
+
+            patches = [
+                patch.object(Autovisor, "async_playwright", return_value=pw_cm),
+                patch.object(Autovisor, "load_cookies", return_value=[]),
+                patch.object(Autovisor, "maybe_qr_login", AsyncMock(return_value=[])),
+                patch.object(Autovisor, "create_browser_session", AsyncMock(return_value=session)),
+                patch.object(Autovisor, "ensure_login", AsyncMock(return_value=True)),
+                patch.object(Autovisor, "persist_login_cookies", AsyncMock()),
+                patch.object(Autovisor, "should_hide_window", return_value=False),
+                patch.object(Autovisor, "wait_for_verify", side_effect=_idle),
+                patch.object(Autovisor, "video_optimize", side_effect=_idle),
+                patch.object(Autovisor, "skip_questions", side_effect=_idle),
+                patch.object(Autovisor, "play_video", side_effect=_idle),
+                patch.object(Autovisor, "dismiss_popups", side_effect=_idle),
+                patch.object(Autovisor, "periodic_cookie_sync", side_effect=_idle),
+                patch.object(Autovisor, "task_monitor", side_effect=_idle),
+                patch.object(Autovisor, "detect_catalog_after_verification", detect_catalog),
+                patch.object(Autovisor, "optimize_page", optimize_page),
+                patch.object(Autovisor, "run_course", run_course_mock),
+                patch.object(Autovisor, "run_ai_smart_course", run_ai_smart),
+                patch.object(Autovisor, "run_resources_stage", run_resources),
+                patch.object(Autovisor, "run_exam_stage", run_exam),
+                patch.object(Autovisor, "run_mastery_stage", run_mastery),
+                patch.object(Autovisor, "run_zhidao_assessment_stage", run_assessment),
+                patch.object(Autovisor.Notifier, "from_config", return_value=notifier),
+                patch.object(Autovisor.quiz_page.llm, "enabled", return_value=False),
+                patch.object(Autovisor.quiz_page.llm, "vision_enabled", return_value=False),
+            ]
+            with ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                ok = await Autovisor.main(cfg)
+            return {
+                "ok": ok,
+                "detect_catalog": detect_catalog,
+                "optimize_page": optimize_page,
+                "run_course": run_course_mock,
+                "run_ai_smart": run_ai_smart,
+                "run_resources": run_resources,
+                "run_exam": run_exam,
+                "run_mastery": run_mastery,
+                "run_assessment": run_assessment,
+                "notifier": notifier,
+            }
+
+        # 1. 共享课: 跳过目录检测/视频播放, 直接走知到作业与正式考试阶段 (即使 reviewMode 误设为 True 也优先做题)
+        res_catalog = await _run_quiz_only(CATALOG_URL, review_mode=True)
+        self.assertTrue(res_catalog["ok"])
+        res_catalog["detect_catalog"].assert_not_awaited()
+        res_catalog["optimize_page"].assert_not_awaited()
+        res_catalog["run_course"].assert_not_awaited()
+        res_catalog["run_assessment"].assert_awaited_once()
+        res_catalog["notifier"].notify_finish.assert_awaited_once()
+
+        # 2. AI 智慧课: 跳过视频与必学资源补齐, 直接走接口/综合考试与掌握度刷题
+        res_ai = await _run_quiz_only(KNOWLEDGE_URL)
+        self.assertTrue(res_ai["ok"])
+        res_ai["run_ai_smart"].assert_not_awaited()
+        res_ai["run_resources"].assert_not_awaited()
+        res_ai["run_exam"].assert_awaited_once()
+        res_ai["run_mastery"].assert_awaited_once()
+
+    async def test_learn_page_route_skips_resources_in_quiz_only_mode(self):
+        parsed = {
+            "kind": "learnPage",
+            "courseId": "101",
+            "nodeUid": "202",
+            "classId": "303",
+        }
+        cfg = _config(quizOnlyMode=True, enableExamApi=True, masteryTarget=100)
+        page = MagicMock()
+        logger = MagicMock()
+        complete_mock = AsyncMock()
+        api_mock = MagicMock()
+        runner_inst = MagicMock()
+        runner_inst.run.return_value = {"done": [{"name": "kp"}], "skipped": [], "failed": []}
+        runner_cls = MagicMock(return_value=runner_inst)
+
+        with (
+            patch.object(Autovisor, "complete_resources_for_node", complete_mock),
+            patch.object(Autovisor, "build_page_exam_api", AsyncMock(return_value=api_mock)),
+            patch.object(Autovisor, "ExamRunner", runner_cls),
+        ):
+            summary = await Autovisor.run_learn_page_route(
+                page, parsed, cfg, logger, asyncio.Event()
+            )
+        complete_mock.assert_not_awaited()
+        runner_inst.run.assert_called_once()
+        self.assertEqual(len(summary["done"]), 1)
 
     async def test_run_fetch_courses_uses_api_fast_path_and_skips_playwright(self):
         import json

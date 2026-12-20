@@ -139,6 +139,43 @@ class ConfigTests(unittest.TestCase):
             config = Config(config_path, mirrors_path)
             config.apply_cli_overrides(SimpleNamespace(review=True))
             self.assertTrue(config.reviewMode)
+            self.assertFalse(config.quizOnlyMode)
+
+    def test_quiz_only_mode_defaults_off_supports_ini_and_cli_override(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = os.path.join(directory, "config.ini")
+            mirrors_path = os.path.join(directory, "mirrors.json")
+            with open(mirrors_path, "w", encoding="utf-8") as file:
+                file.write('{"primary":"https://mirror.example/simple"}')
+            template = (
+                "[user-account]\nusername=\npassword=\n"
+                "[browser-option]\ndriver=chrome\nEXE_PATH=\n"
+                "[script-option]\n"
+                "[course-option]\nsoundOff=true\n{option}\n"
+                "[course-url]\nURL1=\n"
+            )
+            for option, expected in (
+                ("", False),
+                ("quizOnlyMode=True", True),
+                ("quizOnlyMode=False", False),
+            ):
+                with self.subTest(option=option):
+                    with open(config_path, "w", encoding="utf-8") as file:
+                        file.write(template.format(option=option))
+                    config = Config(config_path, mirrors_path)
+                    self.assertIs(config.quizOnlyMode, expected)
+
+            with open(config_path, "w", encoding="utf-8") as file:
+                file.write(template.format(option="reviewMode=True\nquizOnlyMode=False"))
+            config = Config(config_path, mirrors_path)
+            config.apply_cli_overrides(SimpleNamespace(quiz_only=True, review=False))
+            self.assertTrue(config.quizOnlyMode)
+            self.assertFalse(config.reviewMode)
+
+            with self.assertRaisesRegex(ConfigError, "不能同时启用"):
+                config.apply_cli_overrides(SimpleNamespace(quiz_only=True, review=True))
 
     def test_reports_missing_config_file(self):
         with self.assertRaisesRegex(ConfigError, "未找到配置文件"):

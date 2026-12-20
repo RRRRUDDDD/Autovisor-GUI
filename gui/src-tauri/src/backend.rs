@@ -75,6 +75,8 @@ pub struct RunState {
     #[serde(default)]
     pub review_mode: bool,
     #[serde(default)]
+    pub quiz_only_mode: bool,
+    #[serde(default)]
     pub shutdown_on_complete: bool,
     #[serde(default)]
     pub shutdown: Option<ShutdownInfo>,
@@ -119,6 +121,7 @@ impl Default for RunState {
             status: "idle".to_string(),
             mode: "study".to_string(),
             review_mode: false,
+            quiz_only_mode: false,
             shutdown_on_complete: false,
             shutdown: None,
             started_at: None,
@@ -1036,6 +1039,8 @@ struct RunStateDelta {
     #[serde(default)]
     review_mode: bool,
     #[serde(default)]
+    quiz_only_mode: bool,
+    #[serde(default)]
     shutdown_on_complete: bool,
     #[serde(default)]
     shutdown: Option<ShutdownInfo>,
@@ -1198,6 +1203,7 @@ fn apply_sse_event(
             state.status = delta.status;
             state.mode = delta.mode;
             state.review_mode = delta.review_mode;
+            state.quiz_only_mode = delta.quiz_only_mode;
             state.shutdown_on_complete = delta.shutdown_on_complete;
             state.shutdown = delta.shutdown;
             state.started_at = delta.started_at;

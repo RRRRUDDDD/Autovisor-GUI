@@ -1083,6 +1083,13 @@ async def _run_zhidao_assessment_with_client(
     course_id = meta.get("courseId", "")
     school_id = meta.get("schoolId", "")
     course_name = meta.get("courseName", "")
+    if course_name:
+        context_fn = getattr(logger, "context", None)
+        if callable(context_fn):
+            context_fn(课程名称=course_name)
+        event_fn = getattr(logger, "event", None)
+        if callable(event_fn):
+            event_fn("当前课程", 名称=course_name)
     if not recruit_id or not course_id:
         logger.warn("未能从当前课程解析出 recruitId/courseId, 跳过知到作业与考试扫描.")
         return _scan_failure_summary("未能解析 recruitId/courseId")

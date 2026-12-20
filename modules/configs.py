@@ -43,6 +43,7 @@ class Config:
         self.shutdownOnComplete = False
         self.enableDebugLog = False
         self.reviewMode = False
+        self.quizOnlyMode = False
         self.skip_ai_free_exam = True
         self.login_timeout_seconds = None
         if config_path:
@@ -106,6 +107,8 @@ class Config:
             self.soundOff = self.get_bool_field('course-option', 'soundOff')
             # 复习模式(刷习惯分): 忽略已完成状态重播视频, 配合 limitMaxTime 可循环刷满时长
             self.reviewMode = self.get_bool_field('course-option', 'reviewMode', fallback=False)
+            # 做题模式: 跳过课程视频与文档播放, 只检测并完成作业、考试与知识点刷题
+            self.quizOnlyMode = self.get_bool_field('course-option', 'quizOnlyMode', fallback=False)
             # AI 智慧课: 视频刷完后是否继续把知识点掌握度刷满
             self.enableMastery = self.get_bool_field('course-option', 'enableMastery', fallback=True)
             # AI 智慧课: 掌握度/作业考核阶段是否跳过免考知识点 (默认开启, 不影响必学资源阶段)
@@ -309,8 +312,14 @@ class Config:
                 raise ConfigError(str(error)) from error
         if getattr(args, "hide_window", False):
             self.enableHideWindow = True
+        if getattr(args, "review", False) and getattr(args, "quiz_only", False):
+            raise ConfigError("命令行参数 --review 与 --quiz-only 不能同时启用")
         if getattr(args, "review", False):
             self.reviewMode = True
+            self.quizOnlyMode = False
+        if getattr(args, "quiz_only", False):
+            self.quizOnlyMode = True
+            self.reviewMode = False
         if getattr(args, "qr_login", False):
             self.qr_login = True
         if getattr(args, "qr_terminal", False):
@@ -427,6 +436,8 @@ limitSpeed = 1.0
 soundOff = True
 ;复习模式/刷习惯分: 忽略已完成状态重播视频, 设置 limitMaxTime 时循环刷满时长 (默认:False)
 reviewMode = False
+;做题模式: 跳过课程视频与文档播放, 只检测并完成作业、考试与知识点刷题 (默认:False)
+quizOnlyMode = False
 ;AI智慧课: 视频刷完后是否继续把知识点掌握度(题目)刷满 (默认:True)
 enableMastery = True
 ;AI智慧课: 掌握度/作业考核阶段是否跳过免考知识点 (默认:True, 不影响必学资源阶段)

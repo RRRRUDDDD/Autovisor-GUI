@@ -1,6 +1,7 @@
 # encoding=utf-8
 import argparse
 import asyncio
+import inspect
 import os
 import sys
 import threading
@@ -237,6 +238,21 @@ async def main(config, cancel_event: threading.Event | None = None) -> bool:
             close_fn()
 
 
+async def _pause_and_mute_page_videos(page) -> None:
+    """做题模式下静默暂停并静音页面中可能自动播放的视频。"""
+    evaluate_fn = getattr(page, "evaluate", None)
+    if not callable(evaluate_fn):
+        return
+    try:
+        res = evaluate_fn(
+            "() => { document.querySelectorAll('video').forEach(v => { try { v.muted = true; v.pause(); } catch (_) {} }); }"
+        )
+        if inspect.isawaitable(res):
+            await res
+    except Exception:
+        pass
+
+
 async def _main_impl(
     config, notifier, cancel_event: threading.Event | None = None
 ) -> bool:
@@ -353,6 +369,16 @@ async def _main_impl(
             window_hotkey.register()
             monitor_task = asyncio.create_task(task_monitor(tasks))
 
+            is_quiz_only = getattr(config, "quizOnlyMode", False) is True
+            is_review = (not is_quiz_only) and (
+                getattr(config, "reviewMode", False) is True
+            )
+            if is_quiz_only and getattr(config, "reviewMode", False) is True:
+                logger.warn(
+                    "同时启用了做题模式与复习模式，优先按做题模式执行（跳过视频播放，仅检测作业与考试）.",
+                    shift=True,
+                )
+
             course_total = len(config.course_urls)
             for index, course_url in enumerate(config.course_urls, 1):
                 logger.section(f"课程 {index}/{course_total}")
@@ -362,7 +388,7 @@ async def _main_impl(
                     课程总数=course_total,
                     课程地址=course_url,
                 )
-                if needs_hike_file_id_resolution(course_url):
+                if not is_quiz_only and needs_hike_file_id_resolution(course_url):
                     course_url = await resolve_hike_playback_url(
                         page,
                         course_url,
@@ -371,11 +397,16 @@ async def _main_impl(
                     )
                     logger.context(课程地址=course_url)
                 if "login" not in str(getattr(page, "url", "") or "").lower():
-                    logger.info("正在加载播放页...")
+                    logger.info("正在加载课程页..." if is_quiz_only else "正在加载播放页...")
                     try:
                         await page.goto(course_url, wait_until="domcontentloaded", timeout=30000)
                     except TimeoutError:
-                        logger.warn("播放页加载较慢，继续等待目录渲染...", shift=True)
+                        logger.warn(
+                            "课程页加载较慢，继续等待页面就绪..."
+                            if is_quiz_only
+                            else "播放页加载较慢，继续等待目录渲染...",
+                            shift=True,
+                        )
                     await page.wait_for_timeout(2000)
                 if "login" in page.url:
                     logger.warn(
@@ -395,7 +426,7 @@ async def _main_impl(
                     await ensure_login(context, page, None, config, modules, ctx=ctx)
                     if was_hidden:
                         await hide_window(page)
-                    if needs_hike_file_id_resolution(course_url):
+                    if not is_quiz_only and needs_hike_file_id_resolution(course_url):
                         course_url = await resolve_hike_playback_url(
                             page,
                             course_url,
@@ -403,13 +434,20 @@ async def _main_impl(
                             logger=logger,
                         )
                         logger.context(课程地址=course_url)
-                    logger.info("重新进入播放页...")
+                    logger.info("重新进入课程页..." if is_quiz_only else "重新进入播放页...")
                     try:
                         await page.goto(course_url, wait_until="domcontentloaded", timeout=30000)
                     except TimeoutError:
-                        logger.warn("播放页加载较慢，继续等待目录渲染...", shift=True)
+                        logger.warn(
+                            "课程页加载较慢，继续等待页面就绪..."
+                            if is_quiz_only
+                            else "播放页加载较慢，继续等待目录渲染...",
+                            shift=True,
+                        )
                     await page.wait_for_timeout(2000)
-                if parse_hike_course_url(course_url) and await is_hike_404_page(page):
+                if is_quiz_only:
+                    await _pause_and_mute_page_videos(page)
+                elif parse_hike_course_url(course_url) and await is_hike_404_page(page):
                     logger.warn(
                         "检测到翻转/智慧课播放页 404，正在重新定位有效视频地址...",
                         shift=True,
@@ -457,41 +495,51 @@ async def _main_impl(
                     logger.event("课程目录", 类型="ai-smart", 地址=page.url)
                     await persist_login_cookies(context, ctx=ctx)
                     ctx.playback_enabled.clear()
-                    outcome = await run_ai_smart_course(
-                        page, course_url, config, logger, ctx.playback_enabled
-                    )
-                    ctx.playback_enabled.clear()
-                    logger.event(
-                        "课程结果", 结果=outcome.value, 目录类型="ai-smart"
-                    )
-                    if outcome is CourseOutcome.FAILED:
-                        logger.warn("课程未确认完成, 已停止本轮运行.", shift=True)
-                        run_ok = False
-                        all_courses_complete = False
-                        break
-                    if outcome is CourseOutcome.TIME_LIMIT:
-                        all_courses_complete = False
-                        continue
-                    if getattr(config, "reviewMode", False) is True:
-                        logger.info("复习模式下跳过资源补齐、接口考试与掌握度刷题阶段.")
-                        continue
-                    # 大纲接口会漏掉「绪论」这类 default 单元, 再按知识点补一遍资源
-                    try:
-                        await run_resources_stage(
+                    if is_quiz_only:
+                        logger.info("做题模式下跳过课程视频与必学资源阶段，直接检测作业与考试...")
+                    else:
+                        outcome = await run_ai_smart_course(
                             page, course_url, config, logger, ctx.playback_enabled
                         )
-                    except Exception as exc:
-                        logger.log_exception("必学资源补齐失败.", exc)
-                    # 视频刷完后先用接口版 ExamCtx 刷计分考试, 综合考试按开关独立调度
-                    if getattr(config, "enableExamApi", True) or getattr(
+                        ctx.playback_enabled.clear()
+                        logger.event(
+                            "课程结果", 结果=outcome.value, 目录类型="ai-smart"
+                        )
+                        if outcome is CourseOutcome.FAILED:
+                            logger.warn("课程未确认完成, 已停止本轮运行.", shift=True)
+                            run_ok = False
+                            all_courses_complete = False
+                            break
+                        if outcome is CourseOutcome.TIME_LIMIT:
+                            all_courses_complete = False
+                            continue
+                        if is_review:
+                            logger.info("复习模式下跳过资源补齐、接口考试与掌握度刷题阶段.")
+                            continue
+                        # 大纲接口会漏掉「绪论」这类 default 单元, 再按知识点补一遍资源
+                        try:
+                            await run_resources_stage(
+                                page, course_url, config, logger, ctx.playback_enabled
+                            )
+                        except Exception as exc:
+                            logger.log_exception("必学资源补齐失败.", exc)
+                    run_exam_enabled = getattr(config, "enableExamApi", True) or getattr(
                         config, "enableFormalExamApi", True
-                    ):
+                    )
+                    run_mastery_enabled = getattr(config, "enableMastery", True)
+                    if is_quiz_only and not run_exam_enabled and not run_mastery_enabled:
+                        logger.warn(
+                            "当前 AI 智慧课的接口考试、综合考试与掌握度刷题开关均已关闭，已跳过本课程做题检测."
+                        )
+                        continue
+                    # 视频刷完后先用接口版 ExamCtx 刷计分考试, 综合考试按开关独立调度
+                    if run_exam_enabled:
                         try:
                             await run_exam_stage(page, course_url, config, logger)
                         except Exception as exc:
                             logger.log_exception("接口考试阶段失败.", exc)
                     # 视频刷完后继续刷知识点掌握度(题目)
-                    if getattr(config, "enableMastery", True):
+                    if run_mastery_enabled:
                         ctx.popups_enabled.clear()
                         try:
                             await run_mastery_stage(
@@ -506,59 +554,64 @@ async def _main_impl(
                             ctx.popups_enabled.set()
                     continue
 
-                catalog = await detect_catalog_after_verification(page, page.url)
-                logger.info(f"检测到 {catalog.name} 课程目录.")
-                logger.context(目录类型=catalog.name)
-                logger.event("课程目录", 类型=catalog.name, 地址=page.url)
-                await persist_login_cookies(context, ctx=ctx)
-                await optimize_page(page, config, catalog)
-                logger.info("页面优化完成!")
-                if catalog.course_title:
-                    title_element = page.locator(catalog.course_title).first
-                    if await title_element.count():
-                        title = " ".join(
-                            (await title_element.text_content() or "").split()
-                        )
-                        if title:
-                            logger.info(f"当前课程:<<{title}>>")
-                            logger.context(课程名称=title)
-                            logger.event("当前课程", 名称=title)
+                if is_quiz_only:
+                    await persist_login_cookies(context, ctx=ctx)
+                    ctx.playback_enabled.clear()
+                    logger.info("做题模式下跳过课程视频与文档阶段，直接检测作业与考试...")
+                else:
+                    catalog = await detect_catalog_after_verification(page, page.url)
+                    logger.info(f"检测到 {catalog.name} 课程目录.")
+                    logger.context(目录类型=catalog.name)
+                    logger.event("课程目录", 类型=catalog.name, 地址=page.url)
+                    await persist_login_cookies(context, ctx=ctx)
+                    await optimize_page(page, config, catalog)
+                    logger.info("页面优化完成!")
+                    if catalog.course_title:
+                        title_element = page.locator(catalog.course_title).first
+                        if await title_element.count():
+                            title = " ".join(
+                                (await title_element.text_content() or "").split()
+                            )
+                            if title:
+                                logger.info(f"当前课程:<<{title}>>")
+                                logger.context(课程名称=title)
+                                logger.event("当前课程", 名称=title)
 
-                ctx.playback_enabled.clear()
-                outcome = await run_course(
-                    page, catalog, config, logger, ctx.playback_enabled
-                )
-                ctx.playback_enabled.clear()
-                logger.event("课程结果", 结果=outcome.value, 目录类型=catalog.name)
-                if outcome is CourseOutcome.FAILED:
-                    logger.warn("课程未确认完成,已停止本轮运行.", shift=True)
-                    run_ok = False
-                    all_courses_complete = False
-                    break
-                if outcome is CourseOutcome.TIME_LIMIT:
-                    all_courses_complete = False
-                    continue
-                if getattr(config, "reviewMode", False) is True:
-                    logger.info("复习模式下跳过知到作业与正式考试阶段.")
-                    continue
-                if (
-                    catalog.name == "hike"
-                    or parse_hike_course_url(course_url)
-                    or parse_hike_course_url(getattr(page, "url", ""))
-                ):
-                    try:
-                        await complete_hike_document_nodes(
-                            page, course_url, config=config, logger=logger
-                        )
-                    except Exception as exc:
-                        logger.log_exception("Hike 非视频文档标记已读失败.", exc)
+                    ctx.playback_enabled.clear()
+                    outcome = await run_course(
+                        page, catalog, config, logger, ctx.playback_enabled
+                    )
+                    ctx.playback_enabled.clear()
+                    logger.event("课程结果", 结果=outcome.value, 目录类型=catalog.name)
+                    if outcome is CourseOutcome.FAILED:
+                        logger.warn("课程未确认完成,已停止本轮运行.", shift=True)
+                        run_ok = False
+                        all_courses_complete = False
+                        break
+                    if outcome is CourseOutcome.TIME_LIMIT:
+                        all_courses_complete = False
+                        continue
+                    if is_review:
+                        logger.info("复习模式下跳过知到作业与正式考试阶段.")
+                        continue
+                    if (
+                        catalog.name == "hike"
+                        or parse_hike_course_url(course_url)
+                        or parse_hike_course_url(getattr(page, "url", ""))
+                    ):
+                        try:
+                            await complete_hike_document_nodes(
+                                page, course_url, config=config, logger=logger
+                            )
+                        except Exception as exc:
+                            logger.log_exception("Hike 非视频文档标记已读失败.", exc)
                 assessment_parsed = parsed
                 if not assessment_parsed.get("recruitAndCourseId"):
                     assessment_parsed = parse_url(getattr(page, "url", ""))
-                if assessment_parsed.get("recruitAndCourseId") and (
-                    getattr(config, "enableHomeworkApi", True)
-                    or getattr(config, "enableFormalExamApi", True)
-                ):
+                assessment_enabled = getattr(
+                    config, "enableHomeworkApi", True
+                ) or getattr(config, "enableFormalExamApi", True)
+                if assessment_parsed.get("recruitAndCourseId") and assessment_enabled:
                     ctx.popups_enabled.clear()
                     try:
                         assessment_summary = await run_zhidao_assessment_stage(
@@ -586,6 +639,15 @@ async def _main_impl(
                         logger.log_exception("知到作业/考试阶段失败.", exc)
                     finally:
                         ctx.popups_enabled.set()
+                elif is_quiz_only:
+                    if not assessment_parsed.get("recruitAndCourseId"):
+                        logger.info(
+                            "当前课程链接暂不支持自动作业/考试检测（无 recruitAndCourseId），已跳过."
+                        )
+                    else:
+                        logger.warn(
+                            "当前知到作业与正式考试开关均已关闭，已跳过本课程做题检测."
+                        )
             shutdown_armed = bool(getattr(config, "shutdownOnComplete", False))
             exam_needs_attention = assessment_failed > 0 or exam_needs_manual_submit
             keep_for_attention = exam_needs_attention
@@ -697,9 +759,15 @@ async def _main_impl(
             f"正式考试有 {assessment_failed} 场失败/未交卷，请查看日志并在浏览器中核对。"
         )
         return True
-    is_review = getattr(config, "reviewMode", False) is True
+    is_quiz_only = getattr(config, "quizOnlyMode", False) is True
+    is_review = (not is_quiz_only) and (getattr(config, "reviewMode", False) is True)
     if all_courses_complete:
-        if is_review:
+        if is_quiz_only:
+            logger.info("所有课程作业与考试检测完毕!")
+            await notifier.notify_finish(
+                f"所有课程（共 {len(config.course_urls)} 门）作业与考试检测完毕！"
+            )
+        elif is_review:
             logger.info("所有课程已复习完毕!")
             await notifier.notify_finish(f"所有课程（共 {len(config.course_urls)} 门）已复习完毕！")
         else:
@@ -749,6 +817,11 @@ def parse_args():
         "--review",
         action="store_true",
         help="启用复习模式(刷习惯分)：忽略已完成状态重播视频，设置时长上限时循环刷满",
+    )
+    parser.add_argument(
+        "--quiz-only",
+        action="store_true",
+        help="启用做题模式：跳过课程视频与文档播放，只检测并完成作业、考试与知识点刷题",
     )
     parser.add_argument(
         "--proxy",

@@ -177,7 +177,11 @@ export default function StudyParamsSidebar({
               <Switch
                 id="reviewMode"
                 checked={config.reviewMode === true}
-                onChange={(reviewMode) => updateField({ reviewMode })}
+                onChange={(reviewMode) =>
+                  updateField(
+                    reviewMode ? { reviewMode: true, quizOnlyMode: false } : { reviewMode: false }
+                  )
+                }
                 label="复习模式（刷习惯分）"
                 description="忽略已完成状态重播视频；设有时长上限时循环刷满每日习惯分"
               />
@@ -197,6 +201,22 @@ export default function StudyParamsSidebar({
                       设为 30 分钟
                     </button>
                   )}
+                </div>
+              )}
+              <Switch
+                id="quizOnlyMode"
+                checked={config.quizOnlyMode === true}
+                onChange={(quizOnlyMode) =>
+                  updateField(
+                    quizOnlyMode ? { quizOnlyMode: true, reviewMode: false } : { quizOnlyMode: false }
+                  )
+                }
+                label="做题模式（仅作业/考试）"
+                description="跳过课程视频与文档播放，只检测并完成各类作业、考试与知识点刷题"
+              />
+              {config.quizOnlyMode === true && (
+                <div className="mb-2 mt-1 rounded-2xl bg-secondary-container/70 px-3.5 py-2.5 text-xs leading-relaxed text-on-secondary-container animate-fade-in">
+                  将跳过刷课，仅检测所选课程中的知到作业、正式考试、AI 智慧课接口考试/综合考试与掌握度刷题（具体受「系统设置 → 答题增强与题库」中各开关控制）。
                 </div>
               )}
             </div>
@@ -227,8 +247,8 @@ export default function StudyParamsSidebar({
                 id="fullResourceRecheck"
                 checked={config.fullResourceRecheck !== false}
                 onChange={(fullResourceRecheck) => updateField({ fullResourceRecheck })}
-                label="每次重新检查所有资源（更稳、更慢）"
-                description="开启：每个知识点都重新点开核对；关闭：只补查上次没核对过的漏项，已完成课程重跑能省十几分钟"
+                label="每次重新检查所有资源"
+                description="开启：每个知识点都重新点开核对，更稳、更慢；关闭：只补查上次没核对过的漏项，已完成课程重跑能省十几分钟"
               />
               <Switch
                 id="shutdownOnComplete"
@@ -258,12 +278,20 @@ export default function StudyParamsSidebar({
             {starting ? (
               <>
                 <Loader2 className="h-4.5 w-4.5 animate-spin" aria-hidden="true" />
-                {config.reviewMode ? '正在启动复习任务' : '正在启动学习任务'}
+                {config.quizOnlyMode
+                  ? '正在启动做题任务'
+                  : config.reviewMode
+                    ? '正在启动复习任务'
+                    : '正在启动学习任务'}
               </>
             ) : (
               <>
                 <Play className="h-4.5 w-4.5" aria-hidden="true" />
-                {config.reviewMode ? '开始复习刷分' : '开始刷课'}
+                {config.quizOnlyMode
+                  ? '开始做题检测'
+                  : config.reviewMode
+                    ? '开始复习刷分'
+                    : '开始刷课'}
               </>
             )}
           </Button>
@@ -277,7 +305,9 @@ export default function StudyParamsSidebar({
               : taskRunning
                 ? '当前有任务在后台运行，可随时查看实时监控'
                 : enabledCount
-                  ? `将按顺序${config.reviewMode ? '复习' : '学习'} ${enabledCount} 门课程 · ${Number(config.limitSpeed).toFixed(1)}x${config.limitMaxTime > 0 ? ` · 每课 ${config.limitMaxTime} 分钟` : ' · 不限时'}${config.shutdownOnComplete ? ' · 完成后自动关机' : ''}`
+                  ? config.quizOnlyMode
+                    ? `将按顺序检测 ${enabledCount} 门课程的作业与考试 · 跳过刷课${config.shutdownOnComplete ? ' · 完成后自动关机' : ''}`
+                    : `将按顺序${config.reviewMode ? '复习' : '学习'} ${enabledCount} 门课程 · ${Number(config.limitSpeed).toFixed(1)}x${config.limitMaxTime > 0 ? ` · 每课 ${config.limitMaxTime} 分钟` : ' · 不限时'}${config.shutdownOnComplete ? ' · 完成后自动关机' : ''}`
                   : '请至少勾选一门课程'}
         </p>
 

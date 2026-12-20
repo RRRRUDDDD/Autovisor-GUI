@@ -50,6 +50,7 @@ describe('App UI flows', () => {
     expect(screen.getByText('人工智能导论')).toBeTruthy();
     expect(screen.getByText(/已选 0 \/ 共 2/)).toBeTruthy();
     expect(screen.getByText('复习模式（刷习惯分）')).toBeTruthy();
+    expect(screen.getByText('做题模式（仅作业/考试）')).toBeTruthy();
     expect(screen.getByText('刷课任务完成后自动关机')).toBeTruthy();
     expect(screen.queryByText('AI 智慧课自动刷掌握度')).toBeNull();
     expect(screen.queryByText('运行环境与进阶配置')).toBeNull();
@@ -57,6 +58,7 @@ describe('App UI flows', () => {
     const studySwitches = Array.from(studyRegion.querySelectorAll('input[type="checkbox"]')).map((el) => el.id);
     expect(studySwitches).toEqual([
       'reviewMode',
+      'quizOnlyMode',
       'enableAutoCaptcha',
       'soundOff',
       'enableHideWindow',
@@ -65,7 +67,10 @@ describe('App UI flows', () => {
     ]);
     fireEvent.click(screen.getByRole('checkbox', { name: /复习模式（刷习惯分）/ }));
     expect(screen.getByRole('button', { name: '开始复习刷分' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('checkbox', { name: /复习模式（刷习惯分）/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /做题模式（仅作业\/考试）/ }));
+    expect(screen.getByRole('button', { name: '开始做题检测' })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: /复习模式（刷习惯分）/ }).checked).toBe(false);
+    fireEvent.click(screen.getByRole('checkbox', { name: /做题模式（仅作业\/考试）/ }));
     expect(screen.getByRole('button', { name: '开始刷课' })).toBeTruthy();
 
     // 4. Navigates to 系统设置, verifies swapped order (答题增强与题库 before 大模型智能答题), moved AI mastery controls, notification, Cookie & history log cards, and toggles dark theme from rail

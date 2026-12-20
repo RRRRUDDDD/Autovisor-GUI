@@ -98,6 +98,7 @@ def log_runtime_config(
         "消息推送": configured_channels or "未配置",
         "静音": config.soundOff,
         "复习模式": config.reviewMode,
+        "做题模式": getattr(config, "quizOnlyMode", False),
         "倍速": config.limitSpeed,
         "时限分钟": config.limitMaxTime,
         "课程数": len(config.course_urls),

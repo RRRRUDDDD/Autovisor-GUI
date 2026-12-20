@@ -696,7 +696,11 @@ class TaskManager:
             logger.emit_debug = debug_enabled
             if mode == "study":
                 with self._lock:
-                    self._state["reviewMode"] = bool(getattr(config, "reviewMode", False))
+                    quiz_only = bool(getattr(config, "quizOnlyMode", False))
+                    self._state["quizOnlyMode"] = quiz_only
+                    self._state["reviewMode"] = (
+                        False if quiz_only else bool(getattr(config, "reviewMode", False))
+                    )
                     if not self._shutdown_cancelled_for_run:
                         self._state["shutdownOnComplete"] = bool(
                             getattr(config, "shutdownOnComplete", False)

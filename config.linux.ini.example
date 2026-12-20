@@ -51,6 +51,8 @@ limitSpeed = 1.0
 soundOff = True
 ;复习模式/刷习惯分: 忽略已完成状态重播视频, 设置 limitMaxTime 时循环刷满时长 (默认:False)
 reviewMode = False
+;做题模式: 跳过课程视频与文档播放, 只检测并完成作业、考试与知识点刷题 (默认:False)
+quizOnlyMode = False
 ;AI智慧课: 是否先用接口版 ExamCtx 刷计分考试并交卷 (默认:True)
 enableExamApi = True
 ;AI智慧课: 视频刷完后是否继续把知识点掌握度(题目)刷满 (默认:True)

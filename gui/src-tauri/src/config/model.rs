@@ -105,6 +105,8 @@ pub struct AutovisorConfig {
     pub sound_off: bool,
     #[serde(default)]
     pub review_mode: bool,
+    #[serde(default)]
+    pub quiz_only_mode: bool,
     #[serde(default = "default_true")]
     pub enable_exam_api: bool,
     #[serde(default)]
@@ -190,6 +192,7 @@ impl Default for AutovisorConfig {
             limit_speed: 1.0,
             sound_off: true,
             review_mode: false,
+            quiz_only_mode: false,
             enable_exam_api: true,
             enable_review_exam_api: false,
             enable_zhidao_quiz: true,

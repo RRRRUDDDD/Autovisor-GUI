@@ -56,6 +56,7 @@
 | `limitSpeed` | `number` | `1.0` | `[course-option] limitSpeed` | `[0.5, 1.8]`，1 位小数 |
 | `soundOff` | `boolean` | `true` | `[course-option] soundOff` | 静音播放 |
 | `reviewMode` | `boolean` | `false` | `[course-option] reviewMode` | 复习模式 / 习惯分 |
+| `quizOnlyMode` | `boolean` | `false` | `[course-option] quizOnlyMode` | 做题模式（仅作业/考试，跳过刷课） |
 | `enableExamApi` | `boolean` | `true` | `[course-option] enableExamApi` | AI 智慧课接口考试 |
 | `enableReviewExamApi` | `boolean` | `false` | `[course-option] enableReviewExamApi` | 复习/模拟考接口作答 |
 | `enableZhidaoQuiz` | `boolean` | `true` | `[course-option] enableZhidaoQuiz` | 课中弹题智慧树 AI |

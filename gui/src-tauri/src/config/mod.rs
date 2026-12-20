@@ -35,6 +35,7 @@ mod tests {
         cfg.limit_speed = 1.5;
         cfg.limit_max_time = 45.0;
         cfg.review_mode = true;
+        cfg.quiz_only_mode = true;
         cfg.enable_exam_api = false;
         cfg.enable_review_exam_api = true;
         cfg.enable_zhidao_quiz = false;
@@ -98,6 +99,7 @@ mod tests {
         assert!((parsed.limit_speed - 1.5).abs() < 1e-6);
         assert!((parsed.limit_max_time - 45.0).abs() < 1e-6);
         assert!(parsed.review_mode);
+        assert!(parsed.quiz_only_mode);
         assert!(!parsed.enable_exam_api);
         assert!(parsed.enable_review_exam_api);
         assert!(!parsed.enable_zhidao_quiz);

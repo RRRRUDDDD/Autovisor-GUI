@@ -101,7 +101,8 @@ const ProgressView = memo(function ProgressView({
   const isStoppingState = status === 'stopping';
   const effectiveStopping = stopping || isStoppingState;
   const running = status === 'running' || isStoppingState;
-  const isReviewMode = runState?.mode === 'study' && Boolean(runState?.reviewMode);
+  const isQuizOnlyMode = runState?.mode === 'study' && Boolean(runState?.quizOnlyMode);
+  const isReviewMode = runState?.mode === 'study' && !isQuizOnlyMode && Boolean(runState?.reviewMode);
   const terminal = ['completed', 'error', 'cancelled', 'stopped', 'time_limit'].includes(status);
   const logs = runState?.logs || EMPTY_LOGS;
   const hasLogs = logs.length > 0;
@@ -247,10 +248,18 @@ const ProgressView = memo(function ProgressView({
               icon: Loader2,
             }
           : {
-              text: isReviewMode ? '复习中' : runState?.mode === 'study' ? '学习中' : '执行中',
-              badgeCls: isReviewMode
-                ? 'bg-tertiary-container text-on-tertiary-container'
-                : 'bg-primary-container text-on-primary-container',
+              text: isQuizOnlyMode
+                ? '做题中'
+                : isReviewMode
+                  ? '复习中'
+                  : runState?.mode === 'study'
+                    ? '学习中'
+                    : '执行中',
+              badgeCls: isQuizOnlyMode
+                ? 'bg-secondary-container text-on-secondary-container'
+                : isReviewMode
+                  ? 'bg-tertiary-container text-on-tertiary-container'
+                  : 'bg-primary-container text-on-primary-container',
               icon: Play,
             };
       case 'completed':
@@ -323,9 +332,11 @@ const ProgressView = memo(function ProgressView({
             {statusMeta.text}
           </span>
           <span className="truncate text-sm font-semibold text-on-surface">
-            {isReviewMode
-              ? '复习模式进度监控（刷习惯分）'
-              : MODE_LABELS[runState?.mode] || '学习进度监控'}
+            {isQuizOnlyMode
+              ? '做题模式进度监控（仅作业/考试）'
+              : isReviewMode
+                ? '复习模式进度监控（刷习惯分）'
+                : MODE_LABELS[runState?.mode] || '学习进度监控'}
           </span>
         </div>
 
@@ -686,7 +697,9 @@ const ProgressView = memo(function ProgressView({
                   <p className="text-[11px] leading-relaxed text-on-surface-variant">
                     {known
                       ? `${typeof average === 'number' ? `平均掌握度 ${average}% · ` : ''}目标 ${target}%`
-                      : '100% 只代表视频/文档刷完，掌握度还没统计'}
+                      : isQuizOnlyMode
+                        ? '正在检测作业与掌握度'
+                        : '100% 只代表视频/文档刷完，掌握度还没统计'}
                   </p>
                 </div>
               );
@@ -700,7 +713,7 @@ const ProgressView = memo(function ProgressView({
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-[11px] font-semibold uppercase tracking-wide opacity-80">
-                    {isReviewMode ? '正在复习' : '正在学习'}
+                    {isQuizOnlyMode ? '正在做题' : isReviewMode ? '正在复习' : '正在学习'}
                   </p>
                   {runState.currentCourse && (
                     <h3

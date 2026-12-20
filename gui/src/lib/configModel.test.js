@@ -148,6 +148,8 @@ describe('configModel', () => {
     expect(normalizeConfig({}).enableZhidaoQuiz).toBe(true);
     expect(normalizeConfig({}).reviewMode).toBe(false);
     expect(normalizeConfig({ reviewMode: true }).reviewMode).toBe(true);
+    expect(normalizeConfig({}).quizOnlyMode).toBe(false);
+    expect(normalizeConfig({ quizOnlyMode: true }).quizOnlyMode).toBe(true);
     expect(normalizeConfig({}).enableHomeworkApi).toBe(true);
     expect(normalizeConfig({ enableHomeworkApi: false }).enableHomeworkApi).toBe(false);
     expect(normalizeConfig({}).enableFormalExamApi).toBe(true);

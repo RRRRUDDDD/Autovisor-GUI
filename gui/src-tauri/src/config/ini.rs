@@ -155,6 +155,7 @@ pub fn parse_ini_str(content: &str) -> (AutovisorConfig, Vec<String>) {
                 }
                 "soundoff" => cfg.sound_off = parse_bool(&val, true),
                 "reviewmode" => cfg.review_mode = parse_bool(&val, false),
+                "quizonlymode" => cfg.quiz_only_mode = parse_bool(&val, false),
                 "enableexamapi" => cfg.enable_exam_api = parse_bool(&val, true),
                 "enablereviewexamapi" => {
                     cfg.enable_review_exam_api = parse_bool(&val, false);
@@ -298,6 +299,9 @@ pub fn render_ini_str(cfg: &AutovisorConfig) -> String {
         ";复习模式/刷习惯分: 忽略已完成状态重播视频, 设置 limitMaxTime 时循环刷满时长 (默认:False)"
             .to_string(),
         format!("reviewMode = {}", format_bool(cfg.review_mode)),
+        ";做题模式: 跳过课程视频与文档播放, 只检测并完成作业、考试与知识点刷题 (默认:False)"
+            .to_string(),
+        format!("quizOnlyMode = {}", format_bool(cfg.quiz_only_mode)),
         ";AI智慧课: 是否先用接口版 ExamCtx 刷计分考试并交卷 (默认:True)".to_string(),
         format!("enableExamApi = {}", format_bool(cfg.enable_exam_api)),
         ";复习/模拟考试页: 是否捕获新页面并用接口直接作答交卷 (默认:False, 正式考试勿开)"
