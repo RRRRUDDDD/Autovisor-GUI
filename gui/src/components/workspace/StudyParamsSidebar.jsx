@@ -183,26 +183,8 @@ export default function StudyParamsSidebar({
                   )
                 }
                 label="复习模式（刷习惯分）"
-                description="忽略已完成状态重播视频；设有时长上限时循环刷满每日习惯分"
+                description="忽略已完成状态重播视频；设有时长上限时循环刷满每日习惯分；刷习惯分建议设为 25–30 分钟"
               />
-              {config.reviewMode === true && (
-                <div className="mb-2 mt-1 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-tertiary-container/60 px-3.5 py-2.5 text-xs text-on-tertiary-container animate-fade-in">
-                  <span className="leading-relaxed">
-                    {Number(config.limitMaxTime) > 0
-                      ? `将循环重播视频直至每门课满 ${config.limitMaxTime} 分钟，并跳过文档与刷题阶段`
-                      : '当前时长限制为「不限」，将完整重播一轮后结束；刷习惯分建议设为 25–30 分钟'}
-                  </span>
-                  {Number(config.limitMaxTime) === 0 && (
-                    <button
-                      type="button"
-                      onClick={() => updateField({ limitMaxTime: 30 })}
-                      className="shrink-0 rounded-full bg-tertiary px-2.5 py-1 text-[11px] font-medium text-on-tertiary transition-opacity hover:opacity-90"
-                    >
-                      设为 30 分钟
-                    </button>
-                  )}
-                </div>
-              )}
               <Switch
                 id="quizOnlyMode"
                 checked={config.quizOnlyMode === true}
@@ -214,11 +196,6 @@ export default function StudyParamsSidebar({
                 label="做题模式（仅作业/考试）"
                 description="跳过课程视频与文档播放，只检测并完成各类作业、考试与知识点刷题"
               />
-              {config.quizOnlyMode === true && (
-                <div className="mb-2 mt-1 rounded-2xl bg-secondary-container/70 px-3.5 py-2.5 text-xs leading-relaxed text-on-secondary-container animate-fade-in">
-                  将跳过刷课，仅检测所选课程中的知到作业、正式考试、AI 智慧课接口考试/综合考试与掌握度刷题（具体受「系统设置 → 答题增强与题库」中各开关控制）。
-                </div>
-              )}
             </div>
 
             <div className="space-y-0 border-t border-outline-variant/60 pt-2">
@@ -257,11 +234,6 @@ export default function StudyParamsSidebar({
                 label="刷课任务完成后自动关机"
                 description="仅正常完成或达到单课时长上限时倒计时 60 秒自动关机；手动停止或出错不会关机"
               />
-              {config.shutdownOnComplete === true && (
-                <div className="mb-1 mt-1 rounded-2xl bg-warning-container/65 px-3.5 py-2.5 text-xs leading-relaxed text-on-warning-container animate-fade-in">
-                  已开启完成后自动关机，刷课结束后将倒计时 60 秒关闭计算机，期间可在运行监控页随时取消。
-                </div>
-              )}
             </div>
           </div>
         </div>

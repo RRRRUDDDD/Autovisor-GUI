@@ -210,7 +210,7 @@ describe('ProgressView', () => {
     expect(screen.getByText(/8 \/ 10/)).toBeTruthy();
   });
 
-  it('hides Windows-only playback window controls on non-Windows and when unsupported/unavailable, formats short durations, and surfaces toggle errors', async () => {
+  it('hides Windows-only playback window controls on non-Windows and when unsupported/unavailable, omits redundant hotkey hint, and surfaces toggle errors', async () => {
     const runningState = {
       status: 'running',
       mode: 'study',
@@ -230,7 +230,7 @@ describe('ProgressView', () => {
     expect(screen.queryByText(/播放窗口/)).toBeNull();
     expect(screen.queryByText(/Ctrl\+Alt\+H/)).toBeNull();
 
-    // 2. Windows platform with unavailable browser: no "前台" label or active button; short duration formatted in seconds
+    // 2. Windows platform with unavailable browser: no "前台" label, active button, or redundant auto-hide/hotkey hint
     const windowSpy = vi
       .spyOn(tauriApi, 'browserWindow')
       .mockResolvedValueOnce({ available: false, supported: true, hidden: false, foreground: false });
@@ -250,8 +250,8 @@ describe('ProgressView', () => {
     expect(screen.getByText('播放窗口 · 等待浏览器就绪')).toBeTruthy();
     expect(screen.queryByText(/前台/)).toBeNull();
     expect(screen.queryByRole('button', { name: /移出屏幕/ })).toBeNull();
-    expect(screen.getByText(/15 秒后自动移出/)).toBeTruthy();
-    expect(screen.queryByText(/0 分钟后自动移出/)).toBeNull();
+    expect(screen.queryByText(/自动移出/)).toBeNull();
+    expect(screen.queryByText(/Ctrl\+Alt\+H/)).toBeNull();
 
     // 3. Available window toggle returning ok: false surfaces error feedback
     cleanup();
@@ -279,7 +279,8 @@ describe('ProgressView', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /移出屏幕/ })).toBeTruthy();
     });
-    expect(screen.getByText(/1 分 30 秒后自动移出/)).toBeTruthy();
+    expect(screen.queryByText(/自动移出/)).toBeNull();
+    expect(screen.queryByText(/Ctrl\+Alt\+H/)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /移出屏幕/ }));
     await waitFor(() => {

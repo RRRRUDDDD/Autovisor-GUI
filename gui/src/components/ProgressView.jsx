@@ -21,7 +21,6 @@ import {
 import Button from './ui/Button';
 import ExecutionLog from './ExecutionLog';
 import { ScheduledShutdownBanner, ShutdownStatusText } from './ShutdownBanner';
-import { formatAutoHideDuration } from '../lib/configModel';
 import { diagnoseAttention, diagnoseRunError } from '../lib/errorDiagnosis';
 import { useRunState } from '../lib/runStateStore';
 import { tauriApi } from '../lib/tauriApi';
@@ -739,57 +738,47 @@ const ProgressView = memo(function ProgressView({
             )}
 
             {/* 播放窗口可见性（仅 Windows 支持）: 不上 GUI 也能用 Ctrl+Alt+H 切换 */}
-            {running && windowSupported && (() => {
-              const autoHideDuration = formatAutoHideDuration(config?.autoHideOnBlurSeconds);
-              return (
-                <div className="mt-4 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 rounded-2xl bg-surface-container px-3.5 py-2.5">
-                    <span className="flex min-w-0 items-center gap-2 text-xs text-on-surface-variant">
-                      <MonitorPlay className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span className="truncate">
-                        {windowState.available ? (
-                          <>
-                            播放窗口 ·{' '}
-                            <strong className="font-semibold text-on-surface">
-                              {windowState.hidden ? '屏幕外' : '前台'}
-                            </strong>
-                          </>
-                        ) : (
-                          '播放窗口 · 等待浏览器就绪'
-                        )}
-                      </span>
+            {running && windowSupported && (
+              <div className="mt-4 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 rounded-2xl bg-surface-container px-3.5 py-2.5">
+                  <span className="flex min-w-0 items-center gap-2 text-xs text-on-surface-variant">
+                    <MonitorPlay className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {windowState.available ? (
+                        <>
+                          播放窗口 ·{' '}
+                          <strong className="font-semibold text-on-surface">
+                            {windowState.hidden ? '屏幕外' : '前台'}
+                          </strong>
+                        </>
+                      ) : (
+                        '播放窗口 · 等待浏览器就绪'
+                      )}
                     </span>
-                    {windowState.available && (
-                      <Button
-                        size="sm"
-                        variant="tonal"
-                        onClick={() => void togglePlaybackWindow()}
-                        disabled={windowBusy}
-                      >
-                        {windowBusy ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                        ) : (
-                          <MonitorPlay className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                        {windowState.hidden ? '显示窗口' : '移出屏幕'}
-                      </Button>
-                    )}
-                  </div>
-                  <p className="px-1 text-[11px] leading-relaxed text-on-surface-variant">
-                    {autoHideDuration
-                      ? `失焦且窗口不可见 ${autoHideDuration}后自动移出`
-                      : '不会自动移出'}
-                    <span className="mx-1.5 opacity-60">·</span>
-                    快捷键 Ctrl+Alt+H 随时切换
-                  </p>
-                  {windowError && (
-                    <p role="alert" className="px-1 text-[11px] font-medium text-error">
-                      {windowError}
-                    </p>
+                  </span>
+                  {windowState.available && (
+                    <Button
+                      size="sm"
+                      variant="tonal"
+                      onClick={() => void togglePlaybackWindow()}
+                      disabled={windowBusy}
+                    >
+                      {windowBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <MonitorPlay className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      {windowState.hidden ? '显示窗口' : '移出屏幕'}
+                    </Button>
                   )}
                 </div>
-              );
-            })()}
+                {windowError && (
+                  <p role="alert" className="px-1 text-[11px] font-medium text-error">
+                    {windowError}
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* 侧栏摘要：有异常时引导查看顶部诊断卡片 */}
             {errorDiagnosis && (

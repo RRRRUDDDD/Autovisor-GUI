@@ -90,11 +90,12 @@ describe('WorkspaceView', () => {
     expect(onStartStudy).toHaveBeenCalledTimes(1);
   });
 
-  it('updates speed presets and review-mode 30-min quick button', () => {
+  it('updates speed and time presets and omits redundant switch callouts', () => {
     let cfg = {
       ...defaultConfig(),
       courses: [sampleCourses[0]],
       reviewMode: true,
+      shutdownOnComplete: true,
       limitMaxTime: 0,
     };
     const onChangeConfig = vi.fn((updater) => {
@@ -112,10 +113,17 @@ describe('WorkspaceView', () => {
       />
     );
 
+    expect(
+      screen.getByText('忽略已完成状态重播视频；设有时长上限时循环刷满每日习惯分；刷习惯分建议设为 25–30 分钟')
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '设为 30 分钟' })).toBeNull();
+    expect(screen.queryByText(/当前时长限制为「不限」/)).toBeNull();
+    expect(screen.queryByText(/期间可在运行监控页随时取消/)).toBeNull();
+
     fireEvent.click(screen.getByRole('button', { name: '1.5x' }));
     expect(cfg.limitSpeed).toBe(1.5);
 
-    fireEvent.click(screen.getByRole('button', { name: '设为 30 分钟' }));
+    fireEvent.click(screen.getByRole('button', { name: '30分' }));
     expect(cfg.limitMaxTime).toBe(30);
   });
 
