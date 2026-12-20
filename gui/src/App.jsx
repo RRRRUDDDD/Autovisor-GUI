@@ -493,6 +493,7 @@ export default function App() {
           autoRestoreCookie={autoRestoreCookie}
           cookieImportState={cookieImportState}
           isDark={isDark}
+          restartingBackend={restartingBackend}
           onToggleTheme={toggleLightDark}
           onLoginSuccess={handleLoginSuccess}
           onSelectBrowser={handleSelectBrowser}
@@ -501,6 +502,7 @@ export default function App() {
           onImportCookies={handleImportCookies}
           onSaveProxy={handleSaveProxy}
           onClearSavedLogin={handleClearSavedLogin}
+          onRestartBackend={handleRestartBackend}
         />
       </>
     );

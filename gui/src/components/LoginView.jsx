@@ -3,7 +3,6 @@ import {
   GraduationCap,
   LogIn,
   Loader2,
-  KeyRound,
   AlertCircle,
   Smartphone,
   School,
@@ -12,6 +11,8 @@ import {
   Sun,
   Moon,
   Check,
+  WifiOff,
+  RefreshCw,
 } from 'lucide-react';
 import Button from './ui/Button';
 import PhoneLoginForm from './login/PhoneLoginForm';
@@ -19,6 +20,14 @@ import StudentLoginForm from './login/StudentLoginForm';
 import QrLoginPanel from './login/QrLoginPanel';
 import LoginEnvBar from './login/LoginEnvBar';
 import { useQrLogin } from './login/useQrLogin';
+import {
+  getUnboundSchoolHint,
+  resolveActiveBrowser,
+  validateLoginPassword,
+  validatePhoneAccount,
+  validateSchoolName,
+  validateStudentId,
+} from './login/loginValidation';
 import { tauriApi } from '../lib/tauriApi';
 import { isValidProxyUrl } from '../lib/configModel';
 
@@ -28,12 +37,21 @@ const LOGIN_TABS = [
   { id: 'qrcode', label: '扫码登录', icon: QrCode },
 ];
 
+const EMPTY_FIELD_ERRORS = {
+  username: '',
+  phonePassword: '',
+  school: '',
+  studentId: '',
+  studentPassword: '',
+};
+
 const LoginView = ({
   runtime,
   config,
   autoRestoreCookie = true,
   cookieImportState = null,
   isDark = false,
+  restartingBackend = false,
   onToggleTheme,
   onLoginSuccess,
   onSelectBrowser,
@@ -42,6 +60,7 @@ const LoginView = ({
   onImportCookies,
   onSaveProxy,
   onClearSavedLogin,
+  onRestartBackend,
 }) => {
   const savedLogin = runtime?.savedLogin || null;
   const savedMode =
@@ -148,12 +167,26 @@ const LoginView = ({
   const [restoringCookie, setRestoringCookie] = useState(false);
   const [statusInfo, setStatusInfo] = useState(null);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState(EMPTY_FIELD_ERRORS);
+  const [dirtyFields, setDirtyFields] = useState({});
+  const [schoolBlurred, setSchoolBlurred] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
 
   const autoAttemptedRef = useRef(false);
   const lastImportNonceRef = useRef(cookieImportState?.nonce || 0);
   const mountedRef = useRef(true);
   const modeRef = useRef(mode);
   modeRef.current = mode;
+
+  const usernameInputRef = useRef(null);
+  const phonePasswordInputRef = useRef(null);
+  const schoolInputRef = useRef(null);
+  const studentIdInputRef = useRef(null);
+  const studentPasswordInputRef = useRef(null);
+  const proxyInputRef = useRef(null);
+  const tabButtonRefs = useRef({});
 
   const proxyValid = isValidProxyUrl(proxyInput);
   const effectiveProxy = proxyValid ? proxyInput.trim() : '';
@@ -170,6 +203,17 @@ const LoginView = ({
       setError(cookieImportState.error);
     }
   }, [cookieImportState?.error]);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   useEffect(() => {
     let unlisten = () => {};
@@ -191,12 +235,7 @@ const LoginView = ({
   }, []);
 
   const detectedBrowsers = runtime?.detectedBrowsers || [];
-  const activeBrowser =
-    detectedBrowsers.find(
-      (b) => config?.exePath && b.exePath.toLowerCase() === config.exePath.toLowerCase()
-    ) ||
-    detectedBrowsers[0] ||
-    null;
+  const activeBrowser = resolveActiveBrowser(detectedBrowsers, config);
 
   const runLogin = useCallback(
     async (request, { isAutoRestore = false } = {}) => {
@@ -300,6 +339,35 @@ const LoginView = ({
     runLogin,
   ]);
 
+  const switchMode = useCallback(
+    (nextMode) => {
+      modeRef.current = nextMode;
+      if (mode === 'qrcode' && nextMode !== 'qrcode') {
+        cancelActiveQrSession();
+        resetQrState();
+      }
+      setMode(nextMode);
+      setError('');
+      setFieldErrors(EMPTY_FIELD_ERRORS);
+      setSchoolBlurred(false);
+    },
+    [mode, cancelActiveQrSession, resetQrState]
+  );
+
+  const handleTabKeyDown = (e, idx) => {
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % LOGIN_TABS.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + LOGIN_TABS.length) % LOGIN_TABS.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = LOGIN_TABS.length - 1;
+    if (nextIdx >= 0) {
+      e.preventDefault();
+      const targetTab = LOGIN_TABS[nextIdx];
+      switchMode(targetTab.id);
+      tabButtonRefs.current[targetTab.id]?.focus();
+    }
+  };
+
   const handleBrowserQrFallback = async () => {
     cancelActiveQrSession();
     resetQrState();
@@ -325,7 +393,14 @@ const LoginView = ({
     if (loading || importingCookies) return;
 
     if (!proxyValid) {
+      setShowProxyInput(true);
       setError('代理格式无效，请以 http://、https:// 或 socks5:// 开头');
+      setTimeout(() => proxyInputRef.current?.focus(), 0);
+      return;
+    }
+
+    if (!activeBrowser) {
+      setError('未检测到可用浏览器，请先安装或手动选择 Edge / Chrome');
       return;
     }
 
@@ -334,29 +409,45 @@ const LoginView = ({
       mode === 'student' && !studentPassword && hasEncryptedStudentPassword;
 
     if (mode === 'phone') {
-      if (!username.trim()) {
-        setError('请输入手机号或账号');
-        return;
-      }
-      if (!phonePassword && !usingSavedPhonePw) {
-        setError('请输入登录密码');
+      const nextUsernameErr = validatePhoneAccount(username);
+      const nextPasswordErr = validateLoginPassword(phonePassword, {
+        useSavedPassword: usingSavedPhonePw,
+        mode: 'phone',
+      });
+      if (nextUsernameErr || nextPasswordErr) {
+        setFieldErrors((prev) => ({
+          ...prev,
+          username: nextUsernameErr,
+          phonePassword: nextPasswordErr,
+        }));
+        setError('');
+        if (nextUsernameErr) usernameInputRef.current?.focus();
+        else phonePasswordInputRef.current?.focus();
         return;
       }
     } else if (mode === 'student') {
-      const schName = (selectedSchool?.name || schoolQuery).trim();
-      if (!schName) {
-        setError('请输入并选择你的学校');
-        return;
-      }
-      if (!studentId.trim()) {
-        setError('请输入大学学号');
-        return;
-      }
-      if (!studentPassword && !usingSavedStudentPw) {
-        setError('请输入学号登录密码');
+      const nextSchoolErr = validateSchoolName({ schoolQuery, selectedSchool });
+      const nextStudentIdErr = validateStudentId(studentId);
+      const nextPasswordErr = validateLoginPassword(studentPassword, {
+        useSavedPassword: usingSavedStudentPw,
+        mode: 'student',
+      });
+      if (nextSchoolErr || nextStudentIdErr || nextPasswordErr) {
+        setFieldErrors((prev) => ({
+          ...prev,
+          school: nextSchoolErr,
+          studentId: nextStudentIdErr,
+          studentPassword: nextPasswordErr,
+        }));
+        setError('');
+        if (nextSchoolErr) schoolInputRef.current?.focus();
+        else if (nextStudentIdErr) studentIdInputRef.current?.focus();
+        else studentPasswordInputRef.current?.focus();
         return;
       }
     }
+
+    setFieldErrors(EMPTY_FIELD_ERRORS);
 
     const trimmedProxy = proxyInput.trim();
     if (trimmedProxy !== (config?.proxy || '').trim()) {
@@ -397,6 +488,8 @@ const LoginView = ({
         setPhonePassword('');
         setHasEncryptedPhonePassword(false);
         setRememberCredentials(false);
+        setFieldErrors((prev) => ({ ...prev, username: '', phonePassword: '' }));
+        setDirtyFields((prev) => ({ ...prev, username: false, phonePassword: false }));
       } else if (targetMode === 'student') {
         setSchoolQuery('');
         setSelectedSchool(null);
@@ -404,6 +497,14 @@ const LoginView = ({
         setStudentPassword('');
         setHasEncryptedStudentPassword(false);
         setRememberStudentCredentials(false);
+        setSchoolBlurred(false);
+        setFieldErrors((prev) => ({ ...prev, school: '', studentId: '', studentPassword: '' }));
+        setDirtyFields((prev) => ({
+          ...prev,
+          school: false,
+          studentId: false,
+          studentPassword: false,
+        }));
       }
     } catch (err) {
       if (mountedRef.current) {
@@ -423,6 +524,10 @@ const LoginView = ({
   };
 
   const errId = 'login-error';
+  const schoolHint = schoolBlurred
+    ? getUnboundSchoolHint({ schoolQuery, selectedSchool })
+    : '';
+  const backendFailed = runtime?.backendPhase === 'failed';
 
   return (
     <main className="relative flex min-h-screen items-center justify-center bg-surface px-[clamp(1rem,4vw,4rem)] py-[clamp(2rem,6vh,4rem)]">
@@ -452,11 +557,48 @@ const LoginView = ({
             </h1>
           </div>
           <p className="mt-1.5 text-sm text-on-surface-variant">
-            先登录智慧树账号，进入后将自动识别你的全部课程队列
+            登录智慧树账号，进入后自动识别全部课程队列
           </p>
         </div>
 
         <div className="rounded-[28px] bg-surface-container-low p-[clamp(1.5rem,2.4vw,2rem)] shadow-elevation-1">
+          {!isOnline && (
+            <div
+              role="alert"
+              className="mb-4 flex items-center gap-2.5 rounded-2xl bg-warning-container px-4 py-3 text-xs font-medium text-on-warning-container animate-fade-in"
+            >
+              <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>当前网络已断开，请检查网络连接后再尝试登录</span>
+            </div>
+          )}
+
+          {backendFailed && (
+            <div
+              role="alert"
+              className="mb-4 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-warning-container px-4 py-3 text-xs text-on-warning-container animate-fade-in"
+            >
+              <span className="flex min-w-0 flex-1 items-start gap-2 font-medium">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{runtime?.backendError || '内置学习引擎启动异常，扫码登录或课程同步可能受影响'}</span>
+              </span>
+              {onRestartBackend && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={onRestartBackend}
+                  disabled={restartingBackend}
+                >
+                  {restartingBackend ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {restartingBackend ? '重启中...' : '重试启动引擎'}
+                </Button>
+              )}
+            </div>
+          )}
+
           {restoringCookie ? (
             <div className="flex flex-col items-center py-9 text-center">
               <div className="flex h-14 w-14 items-center justify-center rounded-full bg-primary-container text-on-primary-container">
@@ -485,20 +627,19 @@ const LoginView = ({
                   return (
                     <button
                       key={tab.id}
+                      ref={(el) => {
+                        tabButtonRefs.current[tab.id] = el;
+                      }}
+                      id={`login-tab-${tab.id}`}
                       type="button"
                       role="tab"
                       aria-selected={active}
+                      aria-controls={`login-panel-${tab.id}`}
+                      tabIndex={active ? 0 : -1}
                       disabled={loading}
-                      onClick={() => {
-                        modeRef.current = tab.id;
-                        if (mode === 'qrcode' && tab.id !== 'qrcode') {
-                          cancelActiveQrSession();
-                          resetQrState();
-                        }
-                        setMode(tab.id);
-                        setError('');
-                      }}
-                      className={`flex h-10 items-center justify-center gap-1.5 text-[13px] font-medium transition-colors duration-150 ease-m3 ${
+                      onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                      onClick={() => switchMode(tab.id)}
+                      className={`flex h-10 items-center justify-center gap-1.5 text-[13px] font-medium transition-colors duration-150 ease-m3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
                         idx > 0 ? 'border-l border-outline/70' : ''
                       } ${
                         active
@@ -518,6 +659,10 @@ const LoginView = ({
               </div>
 
               <form
+                id={`login-panel-${mode}`}
+                role="tabpanel"
+                aria-labelledby={`login-tab-${mode}`}
+                noValidate
                 onSubmit={handleSubmit}
                 aria-describedby={error ? errId : undefined}
                 className="space-y-4"
@@ -525,11 +670,51 @@ const LoginView = ({
                 {mode === 'phone' && (
                   <PhoneLoginForm
                     username={username}
-                    onChangeUsername={setUsername}
+                    onChangeUsername={(val) => {
+                      setUsername(val);
+                      setDirtyFields((prev) => ({ ...prev, username: true }));
+                      if (error) setError('');
+                      if (fieldErrors.username) {
+                        setFieldErrors((prev) => ({
+                          ...prev,
+                          username: validatePhoneAccount(val),
+                        }));
+                      }
+                    }}
+                    onBlurUsername={() => {
+                      if (dirtyFields.username || username.trim()) {
+                        setFieldErrors((prev) => ({
+                          ...prev,
+                          username: validatePhoneAccount(username),
+                        }));
+                      }
+                    }}
                     password={phonePassword}
                     onChangePassword={(val) => {
                       setPhonePassword(val);
+                      setDirtyFields((prev) => ({ ...prev, phonePassword: true }));
                       if (val) setHasEncryptedPhonePassword(false);
+                      if (error) setError('');
+                      if (fieldErrors.phonePassword) {
+                        setFieldErrors((prev) => ({
+                          ...prev,
+                          phonePassword: validateLoginPassword(val, {
+                            useSavedPassword: !val && hasEncryptedPhonePassword,
+                            mode: 'phone',
+                          }),
+                        }));
+                      }
+                    }}
+                    onBlurPassword={() => {
+                      if (dirtyFields.phonePassword) {
+                        setFieldErrors((prev) => ({
+                          ...prev,
+                          phonePassword: validateLoginPassword(phonePassword, {
+                            useSavedPassword: !phonePassword && hasEncryptedPhonePassword,
+                            mode: 'phone',
+                          }),
+                        }));
+                      }
                     }}
                     showPassword={showPassword}
                     onToggleShowPassword={() => setShowPassword((s) => !s)}
@@ -539,9 +724,15 @@ const LoginView = ({
                     loading={loading}
                     clearingSaved={clearingSaved}
                     onClearRemembered={() => void handleClearRemembered('phone')}
+                    fieldErrors={{
+                      username: fieldErrors.username,
+                      password: fieldErrors.phonePassword,
+                    }}
+                    usernameInputRef={usernameInputRef}
+                    passwordInputRef={phonePasswordInputRef}
                     passwordPlaceholder={
                       hasEncryptedPhonePassword
-                        ? '已加密保存密码，留空直接登录或输入新密码'
+                        ? '已加密保存密码，留空可直接登录'
                         : '请输入密码'
                     }
                   />
@@ -550,15 +741,79 @@ const LoginView = ({
                 {mode === 'student' && (
                   <StudentLoginForm
                     schoolQuery={schoolQuery}
-                    onChangeSchoolQuery={setSchoolQuery}
+                    onChangeSchoolQuery={(val) => {
+                      setSchoolQuery(val);
+                      setDirtyFields((prev) => ({ ...prev, school: true }));
+                      if (error) setError('');
+                      if (fieldErrors.school) {
+                        setFieldErrors((prev) => ({
+                          ...prev,
+                          school: validateSchoolName({ schoolQuery: val, selectedSchool: null }),
+                        }));
+                      }
+                    }}
+                    onBlurSchool={() => {
+                      setSchoolBlurred(true);
+                      if (dirtyFields.school) {
+                        setFieldErrors((prev) => ({
+                          ...prev,
+                          school: validateSchoolName({ schoolQuery, selectedSchool }),
+                        }));
+                      }
+                    }}
                     selectedSchool={selectedSchool}
-                    onSelectSchool={setSelectedSchool}
+                    onSelectSchool={(item) => {
+                      setSelectedSchool(item);
+                      if (item?.name) {
+                        setFieldErrors((prev) => ({ ...prev, school: '' }));
+                      }
+                    }}
                     studentId={studentId}
-                    onChangeStudentId={setStudentId}
+                    onChangeStudentId={(val) => {
+                      setStudentId(val);
+                      setDirtyFields((prev) => ({ ...prev, studentId: true }));
+                      if (error) setError('');
+                      if (fieldErrors.studentId) {
+                        setFieldErrors((prev) => ({
+                          ...prev,
+                          studentId: validateStudentId(val),
+                        }));
+                      }
+                    }}
+                    onBlurStudentId={() => {
+                      if (dirtyFields.studentId || studentId.trim()) {
+                        setFieldErrors((prev) => ({
+                          ...prev,
+                          studentId: validateStudentId(studentId),
+                        }));
+                      }
+                    }}
                     password={studentPassword}
                     onChangePassword={(val) => {
                       setStudentPassword(val);
+                      setDirtyFields((prev) => ({ ...prev, studentPassword: true }));
                       if (val) setHasEncryptedStudentPassword(false);
+                      if (error) setError('');
+                      if (fieldErrors.studentPassword) {
+                        setFieldErrors((prev) => ({
+                          ...prev,
+                          studentPassword: validateLoginPassword(val, {
+                            useSavedPassword: !val && hasEncryptedStudentPassword,
+                            mode: 'student',
+                          }),
+                        }));
+                      }
+                    }}
+                    onBlurPassword={() => {
+                      if (dirtyFields.studentPassword) {
+                        setFieldErrors((prev) => ({
+                          ...prev,
+                          studentPassword: validateLoginPassword(studentPassword, {
+                            useSavedPassword: !studentPassword && hasEncryptedStudentPassword,
+                            mode: 'student',
+                          }),
+                        }));
+                      }
                     }}
                     showPassword={showPassword}
                     onToggleShowPassword={() => setShowPassword((s) => !s)}
@@ -570,9 +825,18 @@ const LoginView = ({
                     clearingSaved={clearingSaved}
                     mountedRef={mountedRef}
                     onClearRemembered={() => void handleClearRemembered('student')}
+                    fieldErrors={{
+                      school: fieldErrors.school,
+                      studentId: fieldErrors.studentId,
+                      password: fieldErrors.studentPassword,
+                    }}
+                    schoolHint={schoolHint}
+                    schoolInputRef={schoolInputRef}
+                    studentIdInputRef={studentIdInputRef}
+                    passwordInputRef={studentPasswordInputRef}
                     passwordPlaceholder={
                       hasEncryptedStudentPassword
-                        ? '已加密保存密码，留空直接登录或输入新密码'
+                        ? '已加密保存密码，留空可直接登录'
                         : '请输入密码'
                     }
                   />
@@ -600,6 +864,7 @@ const LoginView = ({
                   proxyValid={proxyValid}
                   showProxyInput={showProxyInput}
                   configProxy={config?.proxy}
+                  proxyInputRef={proxyInputRef}
                   onSelectBrowser={onSelectBrowser}
                   onRedetectBrowsers={onRedetectBrowsers}
                   onPickBrowserExe={onPickBrowserExe}
@@ -684,27 +949,17 @@ const LoginView = ({
         </div>
 
         <div className="mt-6 flex flex-col items-center gap-2 text-center text-xs text-on-surface-variant">
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            <span className="inline-flex items-center gap-1.5">
-              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-              {mode === 'phone' && rememberCredentials
-                ? '凭证保存在本机 data/cookies.json；已勾选记住登录信息，登录成功后自动保存并支持掉线重登'
-                : mode === 'student' && rememberStudentCredentials
-                  ? '凭证保存在本机 data/cookies.json；已勾选记住学校与学号密码，登录成功后自动保存并支持掉线重登'
-                  : '密码默认不落盘；仅在勾选记住登录信息后保存在本机'}
-            </span>
-            {!loading && !importingCookies && (
-              <button
-                type="button"
-                onClick={onImportCookies}
-                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium text-primary hover:bg-primary/10"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                导入 Cookie
-              </button>
-            )}
-          </div>
-          <p className="leading-relaxed opacity-80">
+          {!loading && !importingCookies && (
+            <button
+              type="button"
+              onClick={onImportCookies}
+              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-medium text-primary transition-colors hover:bg-primary/10"
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              导入 Cookie
+            </button>
+          )}
+          <p className="leading-relaxed opacity-75">
             本程序仅供学习和研究使用，请勿用于商业或非法用途。
           </p>
         </div>
