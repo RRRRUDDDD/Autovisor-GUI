@@ -148,6 +148,24 @@
       for (const child of vm.$children) walkVue2(child, depth + 1);
     }
   };
+  const seenVNode = new Set();
+  const walkVue3VNode = (vnode, depth = 0) => {
+    if (!vnode || typeof vnode !== 'object' || seenVNode.has(vnode) || depth > 18) return;
+    seenVNode.add(vnode);
+    try {
+      if (vnode.component) walkVue3(vnode.component, depth + 1);
+    } catch (e) {}
+    try {
+      if (Array.isArray(vnode.dynamicChildren)) {
+        for (const child of vnode.dynamicChildren) walkVue3VNode(child, depth + 1);
+      }
+    } catch (e) {}
+    try {
+      if (Array.isArray(vnode.children)) {
+        for (const child of vnode.children) walkVue3VNode(child, depth + 1);
+      }
+    } catch (e) {}
+  };
   const walkVue3 = (comp, depth = 0) => {
     if (!comp || seenVm.has(comp) || depth > 14) return;
     seenVm.add(comp);
@@ -159,7 +177,7 @@
       if (gp && gp.$store && gp.$store.state) scanVal(gp.$store.state, 0, '');
     } catch (e) {}
     try {
-      if (comp.subTree && comp.subTree.component) walkVue3(comp.subTree.component, depth + 1);
+      if (comp.subTree) walkVue3VNode(comp.subTree, depth + 1);
     } catch (e) {}
   };
 
@@ -169,10 +187,12 @@
   if (appRoot && appRoot.__vue_app__ && appRoot.__vue_app__._container && appRoot.__vue_app__._container._vnode && appRoot.__vue_app__._container._vnode.component) {
     walkVue3(appRoot.__vue_app__._container._vnode.component, 0);
   }
-  document.querySelectorAll('*').forEach((el) => {
-    if (el.__vue__) walkVue2(el.__vue__, 0);
-    if (el.__vueParentComponent) walkVue3(el.__vueParentComponent, 0);
-  });
+  if (courses.length === 0) {
+    document.querySelectorAll('#main-app, #app, main, section, [class*="course"], div').forEach((el) => {
+      if (el.__vue__) walkVue2(el.__vue__, 0);
+      if (el.__vueParentComponent) walkVue3(el.__vueParentComponent, 0);
+    });
+  }
 
   // 3) Visible user name fallback from page header
   let userName = '';

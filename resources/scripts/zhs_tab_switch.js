@@ -10,30 +10,47 @@
     return r.width > 12 && r.height > 12;
   };
   const seenText = new Set();
-  const candidates = Array.from(
-    document.querySelectorAll('.el-tabs__item, .tab-item, .nav-item, [role="tab"], li, a, button, span, div')
-  ).filter((el) => {
-    if (!isVisible(el)) return false;
-    if (el.children && el.children.length > 2) return false;
-    const txt = (el.innerText || '').trim().replace(/\s+/g, ' ');
-    if (!txt || txt.length > 16 || seenText.has(txt)) return false;
-    if (avoid.some((a) => txt.includes(a))) return false;
-    if (!keywords.some((k) => txt.includes(k))) return false;
+  const candidates = [];
+  for (const el of document.querySelectorAll('.el-tabs__item, .tab-item, .nav-item, [role="tab"], li, a, button, span, div')) {
+    if (el.childElementCount > 2) continue;
+    const rawTxt = (el.textContent || '').trim().replace(/\s+/g, ' ');
+    if (!rawTxt || rawTxt.length > 20) continue;
+    if (avoid.some((a) => rawTxt.includes(a))) continue;
+    if (!keywords.some((k) => rawTxt.includes(k))) continue;
+    if (!isVisible(el)) continue;
+    const txt = (el.innerText || rawTxt).trim().replace(/\s+/g, ' ');
+    if (!txt || txt.length > 16 || seenText.has(txt)) continue;
+    if (avoid.some((a) => txt.includes(a))) continue;
+    if (!keywords.some((k) => txt.includes(k))) continue;
     seenText.add(txt);
-    return true;
-  });
+    candidates.push(el);
+  }
+
+  const isClickableNext = (el) =>
+    !el.disabled &&
+    !el.classList.contains('disabled') &&
+    el.getAttribute('aria-disabled') !== 'true' &&
+    isVisible(el);
+
+  const findNextPageButton = () => {
+    for (const el of document.querySelectorAll('button.btn-next, .el-pagination .btn-next, [aria-label*="下一页"]')) {
+      if (isClickableNext(el)) return el;
+    }
+    const nextTexts = new Set(['下一页', '加载更多', '查看更多']);
+    for (const el of document.querySelectorAll('a, button, li')) {
+      if (el.childElementCount > 2) continue;
+      const cheap = (el.textContent || '').trim();
+      if (!nextTexts.has(cheap)) continue;
+      if (!isClickableNext(el)) continue;
+      const t = (el.innerText || cheap).trim();
+      if (nextTexts.has(t)) return el;
+    }
+    return null;
+  };
 
   const clickNextPages = async () => {
     for (let p = 0; p < 4; p++) {
-      const nextBtn = Array.from(
-        document.querySelectorAll('button.btn-next, .el-pagination .btn-next, [aria-label*="下一页"], a, button, li')
-      ).find((el) => {
-        if (!isVisible(el)) return false;
-        if (el.disabled || el.classList.contains('disabled') || el.getAttribute('aria-disabled') === 'true') return false;
-        if (el.matches('button.btn-next, .el-pagination .btn-next')) return true;
-        const t = (el.innerText || '').trim();
-        return t === '下一页' || t === '加载更多' || t === '查看更多';
-      });
+      const nextBtn = findNextPageButton();
       if (!nextBtn) break;
       try {
         nextBtn.click();
