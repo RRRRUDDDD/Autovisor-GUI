@@ -22,6 +22,12 @@ _SEPARATED_LETTERS_RE = re.compile(
 _OPTION_PREFIX_RE = re.compile(
     r"^(?:[\(（\[]?[A-Ha-h][\)）\]]?\s*[\.、．:：\)）\]]\s*)(.+)$"
 )
+_TRAILING_ID_RE = re.compile(
+    r"\s*[\(（]\s*id\s*[:=：]\s*([^\)）\s]+)\s*[\)）]\s*$", re.IGNORECASE
+)
+_ID_PREFIX_RE = re.compile(r"^id\s*[:=：]\s*(.+)$", re.IGNORECASE)
+_DICT_RE = re.compile(r"\{[^{}]*\}", re.DOTALL)
+_SHORT_LIST_RE = re.compile(r"\[[^\[\]]*\]", re.DOTALL)
 _JUDGE_ANSWER_RE = re.compile(
     r"(?:答案|结论|判断|结果|说法)\s*(?:是|为)?\s*[:：]?\s*"
     r"(正确|错误|对|错|是|否|true|false|yes|no|√|✓|×|✗|✕)",
@@ -90,6 +96,21 @@ def parse_json_list(text: str | None, *, allow_literal_eval: bool = False) -> li
                 )
                 if isinstance(data, list):
                     return data
+            for short_match in reversed(list(_SHORT_LIST_RE.finditer(snippet))):
+                data = _try_parse_list(
+                    short_match.group(0), allow_literal_eval=allow_literal_eval
+                )
+                if isinstance(data, list):
+                    return data
+            dict_data = _try_parse_list(snippet, allow_literal_eval=allow_literal_eval)
+            if isinstance(dict_data, dict):
+                return [dict_data]
+            for dict_match in reversed(list(_DICT_RE.finditer(snippet))):
+                dict_data = _try_parse_list(
+                    dict_match.group(0), allow_literal_eval=allow_literal_eval
+                )
+                if isinstance(dict_data, dict):
+                    return [dict_data]
     return None
 
 
@@ -205,7 +226,7 @@ def _extract_dict_choice_value(item: dict):
 
 def parse_homework_answer(text: str, question: dict) -> tuple[list, list]:
     """解析作业/考试模型回复，返回 (选项 ID 列表, 填空文本列表)。"""
-    data = parse_json_list(text, allow_literal_eval=False)
+    data = parse_json_list(text, allow_literal_eval=True)
     if data is None:
         return [], []
     options = question.get("options") or []
@@ -256,6 +277,17 @@ def parse_homework_answer(text: str, question: dict) -> tuple[list, list]:
         token = str(value).strip()
         if not token:
             continue
+        id_prefix_match = _ID_PREFIX_RE.fullmatch(token)
+        if id_prefix_match:
+            token = id_prefix_match.group(1).strip()
+        trailing_id_match = _TRAILING_ID_RE.search(token)
+        if trailing_id_match and trailing_id_match.group(1).strip() in by_id:
+            target = by_id[trailing_id_match.group(1).strip()]
+            if target not in selected:
+                selected.append(target)
+            continue
+        if trailing_id_match:
+            token = token[: trailing_id_match.start()].strip()
         stripped_token = _strip_option_prefix(token)
         if token in by_id:
             target = by_id[token]

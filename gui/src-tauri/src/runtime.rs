@@ -512,9 +512,23 @@ pub fn resolve_app_paths() -> AppPaths {
 }
 
 fn resolve_app_paths_uncached() -> AppPaths {
-    // 1. 生产/安装模式：优先查找内置后端；仅存在 .portable 标记文件且可写时使用便携目录
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
+            // 调试开发模式（tauri dev / target/debug）：优先使用仓库最新 Python 源码，
+            // 避免被 target/debug/runtime 中残留的旧版打包后端劫持。
+            #[cfg(debug_assertions)]
+            if let Some((repo_root, resources_dir, python)) = find_dev_backend(exe_dir) {
+                let script = repo_root.join("backend_server.py");
+                ensure_data_dir_initialized(&repo_root, Some(&resources_dir));
+                return AppPaths {
+                    data_dir: repo_root,
+                    resources_dir,
+                    backend_launch: Some(BackendLaunchSpec::PythonScript { python, script }),
+                    is_portable: false,
+                };
+            }
+
+            // 1. 生产/安装模式：优先查找内置后端；仅存在 .portable 标记文件且可写时使用便携目录
             if let Some((backend_exe, resources_dir)) = find_frozen_backend(exe_dir) {
                 let (data_dir, is_portable) = resolve_frozen_data_dir(exe_dir);
                 ensure_data_dir_initialized(&data_dir, Some(&resources_dir));
@@ -527,6 +541,7 @@ fn resolve_app_paths_uncached() -> AppPaths {
             }
 
             // 2. 开发模式：从 exe 目录向上查找仓库 backend_server.py
+            #[cfg(not(debug_assertions))]
             if let Some((repo_root, resources_dir, python)) = find_dev_backend(exe_dir) {
                 let script = repo_root.join("backend_server.py");
                 ensure_data_dir_initialized(&repo_root, Some(&resources_dir));

@@ -106,6 +106,20 @@ class HikeHomeworkHelpersTest(unittest.TestCase):
             ([0], []),
         )
         self.assertEqual(
+            hike_homework.parse_hike_ai_reply('```answer\n{"id": 0}\n```', "single", opts),
+            ([0], []),
+        )
+        self.assertEqual(
+            hike_homework.parse_hike_ai_reply("```answer\n[{'id': 0}]\n```", "single", opts),
+            ([0], []),
+        )
+        self.assertEqual(
+            hike_homework.parse_hike_ai_reply(
+                '```answer\n["A. 选项一 (id=0)", "id=2"]\n```', "multiple", opts
+            ),
+            ([0, 2], []),
+        )
+        self.assertEqual(
             hike_homework.parse_hike_ai_reply(
                 '```answer\n["光的折射", "全反射"]\n```', "fill", [], fill_count=2
             ),
