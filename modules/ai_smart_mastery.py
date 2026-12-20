@@ -1086,6 +1086,7 @@ async def run_course_mastery(
     # 掌握度进度：分母只算实际要刷的知识点(免考不计), 供 GUI 画达标进度条
     total_nodes = len(pending)
     mastered: set[str] = set()
+    processed_uids: set[str] = set()
     processed = 0
     values: dict[str, float] = {}
 
@@ -1122,7 +1123,8 @@ async def run_course_mastery(
         still_pending: list[dict] = []
         improved = 0
         for index, node in enumerate(pending, 1):
-            processed += 1
+            processed_uids.add(node["nodeUid"])
+            processed = min(total_nodes, len(processed_uids))
             name = node.get("name") or node["nodeUid"]
             prefix = (
                 f"[{pass_index}-{index}/{len(pending)}] "
@@ -1141,8 +1143,16 @@ async def run_course_mastery(
             if isinstance(mastery, (int, float)):
                 values[node["nodeUid"]] = float(mastery)
             if mastery is not None and mastery >= target:
-                summary["skipped"].append({"name": name, "mastery": mastery})
-                mastered.add(node["nodeUid"])
+                uid = node["nodeUid"]
+                if uid in records:
+                    records[uid]["after"] = mastery
+                    records[uid]["pass"] = pass_index
+                    improved += 1
+                else:
+                    summary["skipped"].append(
+                        {"name": name, "nodeUid": uid, "mastery": mastery}
+                    )
+                mastered.add(uid)
                 logger.info(f"已达标, 跳过: {mastery}%")
                 _emit_mastery_progress(value=mastery, name=name)
                 continue
@@ -1197,8 +1207,10 @@ async def run_course_mastery(
             有提升=improved,
         )
         if not still_pending:
+            pending = []
             break
         if improved == 0 and pass_index > 1:
+            pending = still_pending
             logger.warn("本轮所有未达标知识点都没有提升, 停止补刷.")
             break
         # 补刷只跑没达标的, 且不放宽免考过滤
@@ -1212,6 +1224,20 @@ async def run_course_mastery(
             summary["done"].append(record)
         else:
             summary["failed"].append(record)
+
+    for node in pending:
+        uid = node["nodeUid"]
+        if uid not in records and uid not in mastered:
+            summary["failed"].append(
+                {
+                    "name": node.get("name") or uid,
+                    "nodeUid": uid,
+                    "before": values.get(uid),
+                    "after": None,
+                    "pass": len(summary["passes"]),
+                    "attempts": 0,
+                }
+            )
 
     logger.info(
         f"课程掌握度阶段完成: 达标 {len(summary['done'])} 个, "

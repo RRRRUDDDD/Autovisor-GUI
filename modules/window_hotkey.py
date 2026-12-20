@@ -22,9 +22,48 @@ MOD_CONTROL = 0x0002
 MOD_NOREPEAT = 0x4000
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
+PM_NOREMOVE = 0x0000
 HOTKEY_ID = 0xA171
 VK_H = 0x48
 HOTKEY_LABEL = "Ctrl+Alt+H"
+
+
+def _create_user32_dll():
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.RegisterHotKey.argtypes = [
+        wintypes.HWND,
+        ctypes.c_int,
+        wintypes.UINT,
+        wintypes.UINT,
+    ]
+    user32.RegisterHotKey.restype = wintypes.BOOL
+    user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.UnregisterHotKey.restype = wintypes.BOOL
+    user32.PeekMessageW.argtypes = [
+        ctypes.POINTER(wintypes.MSG),
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.UINT,
+        wintypes.UINT,
+    ]
+    user32.PeekMessageW.restype = wintypes.BOOL
+    user32.GetMessageW.argtypes = [
+        ctypes.POINTER(wintypes.MSG),
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.UINT,
+    ]
+    user32.GetMessageW.restype = ctypes.c_int
+    user32.PostThreadMessageW.argtypes = [
+        wintypes.DWORD,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    ]
+    user32.PostThreadMessageW.restype = wintypes.BOOL
+    return user32
 
 
 class WindowHotkey:
@@ -36,6 +75,7 @@ class WindowHotkey:
         self._thread_id = 0
         self._ready = threading.Event()
         self._ok = False
+        self._user32 = None
 
     def register(self) -> bool:
         if sys.platform != "win32":
@@ -48,12 +88,30 @@ class WindowHotkey:
     def unregister(self) -> None:
         if sys.platform != "win32" or not self._thread_id:
             return
-        try:
-            ctypes.windll.user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
-        except Exception:
-            pass
+        user32 = self._user32
+        if user32 is None:
+            try:
+                user32 = _create_user32_dll()
+            except Exception:
+                user32 = None
+        if user32 is not None:
+            for _ in range(5):
+                try:
+                    if user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0):
+                        break
+                except Exception:
+                    break
+                if self._thread is None or not self._thread.is_alive():
+                    break
+                self._thread.join(timeout=0.05)
         if self._thread is not None:
             self._thread.join(timeout=1.0)
+            if self._thread.is_alive() and user32 is not None:
+                try:
+                    user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+                    self._thread.join(timeout=0.5)
+                except Exception:
+                    pass
 
     async def _toggle(self) -> None:
         try:
@@ -66,27 +124,15 @@ class WindowHotkey:
     def _run(self) -> None:
         from ctypes import wintypes
 
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32 = _create_user32_dll()
+        self._user32 = user32
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        user32.RegisterHotKey.argtypes = [
-            wintypes.HWND,
-            ctypes.c_int,
-            wintypes.UINT,
-            wintypes.UINT,
-        ]
-        user32.RegisterHotKey.restype = wintypes.BOOL
-        user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
-        user32.UnregisterHotKey.restype = wintypes.BOOL
-        user32.GetMessageW.argtypes = [
-            ctypes.POINTER(wintypes.MSG),
-            wintypes.HWND,
-            wintypes.UINT,
-            wintypes.UINT,
-        ]
-        user32.GetMessageW.restype = ctypes.c_int
         kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
         self._thread_id = int(kernel32.GetCurrentThreadId())
+        # 强制创建线程消息队列，避免 unregister 在进入 GetMessageW 前发 WM_QUIT 丢消息
+        message = wintypes.MSG()
+        user32.PeekMessageW(ctypes.byref(message), None, 0, 0, PM_NOREMOVE)
         registered = bool(
             user32.RegisterHotKey(
                 None, HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_H
@@ -99,7 +145,6 @@ class WindowHotkey:
             return
         self._log.info(f"已注册全局快捷键 {HOTKEY_LABEL}: 切换播放窗口显示/移出.")
 
-        message = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
             if message.message == WM_HOTKEY and int(message.wParam) == HOTKEY_ID:
                 try:

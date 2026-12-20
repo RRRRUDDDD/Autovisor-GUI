@@ -12,6 +12,7 @@ from modules.utils import (
     run_on,
     should_hide_window,
 )
+from modules.window_control import is_window_hidden
 from modules.quiz_dom import TargetClosedError
 from modules.logger import Logger
 from modules.captcha_router import solve_any_captcha
@@ -734,11 +735,12 @@ async def wait_for_verify(
                 await notifier.notify_verify(
                     f"检测到课中安全验证，请及时在浏览器中完成。\n页面：{page.url}"
                 )
-            if should_hide_window(config):
+            was_hidden = should_hide_window(config) or is_window_hidden(page)
+            if was_hidden:
                 await display_window(page)
             await wait_until_verification_hidden(page)
             event_loop.set()
-            if should_hide_window(config):
+            if was_hidden:
                 await hide_window(page)
             logger.info("安全验证已完成.", shift=True)
             logger.event("安全验证", 状态="完成", 耗时=f"{time.time() - wait_start:.1f}s")

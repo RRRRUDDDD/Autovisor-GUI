@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 import threading
 import time
 
@@ -129,12 +131,14 @@ async def run_resources_stage(
     nodes = list(payload.get("nodes") or [])
     logger.event("资源补齐范围", 知识点=len(nodes))
 
-    # 第一遍已逐个核对过的知识点不再重复扫; 只补查漏项/失败项。
-    # 设置 fullResourceRecheck=True 时退回旧的"全量复核"行为。
-    if not getattr(config, "fullResourceRecheck", False):
+    # 默认 fullResourceRecheck=True 全量复核所有知识点;
+    # 设为 False 时第一遍已逐个核对过的知识点不再重复扫, 只补查漏项/失败项。
+    if not getattr(config, "fullResourceRecheck", True):
         from modules import ai_smart as _ai_smart
 
-        checked_names, failed_names, uncertain_names = _ai_smart.get_last_run_summary()
+        checked_names, failed_names, uncertain_names = _ai_smart.get_last_run_summary(
+            course_url
+        )
         if checked_names and len(checked_names) == len(nodes):
             before = len(nodes)
             nodes = _nodes_pending_recheck(
@@ -147,7 +151,7 @@ async def run_resources_stage(
                 )
             if not nodes:
                 logger.info("全部知识点已在上一步核对完毕, 跳过重复补齐.")
-                return {}
+                return {"done": 0, "failed": 0}
         elif checked_names:
             logger.info(
                 f"知识点数量不一致(平台 {len(nodes)} / 上一步 {len(checked_names)}), "
@@ -692,14 +696,18 @@ def _record_course_mastery(course_url: str, summary: dict, target: int, logger) 
         payload = {}
         if path.is_file():
             try:
-                payload = json.loads(path.read_text(encoding="utf-8-sig")) or {}
+                loaded = json.loads(path.read_text(encoding="utf-8-sig"))
+                if isinstance(loaded, dict):
+                    payload = loaded
             except Exception:
                 payload = {}
         key = str(course_url or "").strip()
         if not key:
             return
+        if not isinstance(payload.get("courses"), dict):
+            payload["courses"] = {}
         payload.setdefault("version", 1)
-        payload.setdefault("courses", {})[key] = {
+        payload["courses"][key] = {
             "url": key,
             "done": done,
             "total": total,
@@ -709,7 +717,19 @@ def _record_course_mastery(course_url: str, summary: dict, target: int, logger) 
             "freeSkipped": skipped_free,
             "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()),
         }
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+        fd, temp_path = tempfile.mkstemp(prefix=".course_mastery-", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(serialized)
+            os.replace(temp_path, path)
+        except Exception:
+            if os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+            raise
         logger.event("掌握度记录", 文件=str(path), 达标=f"{done}/{total}", 平均掌握度=average)
     except Exception as exc:  # noqa: BLE001
         logger.warn(f"写入课程掌握度记录失败: {type(exc).__name__}: {exc}")

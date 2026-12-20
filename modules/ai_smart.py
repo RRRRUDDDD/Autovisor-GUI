@@ -17,19 +17,33 @@ AI_SMART_HOST = "ai-smart-course-student-pro.zhihuishu.com"
 
 # 上一轮已经逐个核对过的知识点标题, 供后续「必学资源补齐」阶段做差集,
 # 避免已完成课程每次重跑都把 95 个知识点全量再扫一遍.
+_last_run_course_url: str = ""
 _last_run_checked: set[str] = set()
 _last_run_failed: set[str] = set()
 _last_run_uncertain: set[str] = set()
 
 
-def get_last_run_summary() -> tuple[set[str], set[str], set[str]]:
+def _normalize_course_key(course_url: str | None) -> str:
+    return str(course_url or "").strip()
+
+
+def get_last_run_summary(
+    course_url: str | None = None,
+) -> tuple[set[str], set[str], set[str]]:
+    if course_url is not None and _normalize_course_key(course_url) != _last_run_course_url:
+        return set(), set(), set()
     return set(_last_run_checked), set(_last_run_failed), set(_last_run_uncertain)
 
 
 def _record_run_summary(
-    checked: set[str], failed: set[str], uncertain: set[str] | None = None
+    checked: set[str],
+    failed: set[str],
+    uncertain: set[str] | None = None,
+    *,
+    course_url: str = "",
 ) -> None:
-    global _last_run_checked, _last_run_failed, _last_run_uncertain
+    global _last_run_course_url, _last_run_checked, _last_run_failed, _last_run_uncertain
+    _last_run_course_url = _normalize_course_key(course_url)
     _last_run_checked = set(checked)
     _last_run_failed = set(failed)
     _last_run_uncertain = set(uncertain or ())
@@ -202,7 +216,7 @@ async def _select_module_tab(page: Page, module_name: str) -> None:
         await page.wait_for_timeout(500)
 
 
-_FIND_ITEM_JS = """({module, unit, title}) => {
+_FIND_ITEM_JS = """({module, unit, title, token}) => {
     const normalize = (value) => (value || '').replace(/\\s+/g, ' ').trim();
     const moduleEl = [...document.querySelectorAll(
         '.knowledge-content > div[id^="knowledgeItem-"]'
@@ -210,7 +224,7 @@ _FIND_ITEM_JS = """({module, unit, title}) => {
         el.querySelector(':scope > .content-list-title .title-left-text')?.textContent
     ) === module);
     if (!moduleEl) {
-        return '';
+        return null;
     }
     let scope = moduleEl;
     if (unit) {
@@ -220,7 +234,7 @@ _FIND_ITEM_JS = """({module, unit, title}) => {
             el.querySelector(':scope > .content-list-title .title-left-sub-text')?.textContent
         ) === unit);
         if (!scope) {
-            return '';
+            return null;
         }
     }
     const items = [...scope.querySelectorAll('.item-content')].filter((itemEl) => {
@@ -232,24 +246,58 @@ _FIND_ITEM_JS = """({module, unit, title}) => {
     let itemEl = items.find((el) => textOf(el) === title);
     if (!itemEl) {
         const targetLoose = loose(title);
-        itemEl = items.find((el) => {
-            const text = loose(textOf(el));
-            return text && targetLoose && (text === targetLoose
-                || text.includes(targetLoose) || targetLoose.includes(text));
-        });
+        if (targetLoose) {
+            itemEl = items.find((el) => loose(textOf(el)) === targetLoose);
+            if (!itemEl) {
+                itemEl = items.find((el) => {
+                    const text = loose(textOf(el));
+                    return text && (text.includes(targetLoose) || targetLoose.includes(text));
+                });
+            }
+        }
     }
-    return itemEl && itemEl.id ? itemEl.id : '';
+    if (!itemEl) {
+        return null;
+    }
+    if (itemEl.id) {
+        return { kind: 'id', value: itemEl.id };
+    }
+    if (token) {
+        itemEl.setAttribute('data-av-item-token', token);
+        return { kind: 'token', value: token };
+    }
+    return null;
 }"""
 
 
+def _css_attr_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
 async def _find_target_item(page: Page, target: AiSmartTarget) -> Locator | None:
-    item_id = await page.evaluate(
+    token = f"av-{time.monotonic_ns()}"
+    matched = await page.evaluate(
         _FIND_ITEM_JS,
-        {"module": target.module, "unit": target.unit, "title": target.title},
+        {
+            "module": target.module,
+            "unit": target.unit,
+            "title": target.title,
+            "token": token,
+        },
     )
-    if not item_id:
+    if not matched:
         return None
-    return page.locator(f"[id='{item_id}']").first
+    if isinstance(matched, str):
+        return page.locator(f'[id="{_css_attr_escape(matched)}"]').first
+    if isinstance(matched, dict):
+        kind = matched.get("kind")
+        value = str(matched.get("value") or "")
+        if not value:
+            return None
+        if kind == "token":
+            return page.locator(f'[data-av-item-token="{_css_attr_escape(value)}"]').first
+        return page.locator(f'[id="{_css_attr_escape(value)}"]').first
+    return None
 
 
 async def open_target_status(
@@ -699,6 +747,16 @@ async def watch_video_resource(
 
             state = await get_video_state(page)
             ended = bool(state.get("e")) if state else False
+            state_duration = state.get("d") if isinstance(state, dict) else None
+            if isinstance(state_duration, (int, float)) and state_duration > 0:
+                media_duration = float(state_duration)
+                if not media_mismatch and segment_exceeds_media(segment_end, media_duration):
+                    media_mismatch = True
+                    logger.warn(
+                        f"分段时长 {segment_end}s 超过媒体实际时长 {media_duration:.0f}s, "
+                        "按媒体播完判定该资源完成.",
+                        shift=True,
+                    )
             now = time.monotonic()
             if not review_mode and now - last_complete_check >= 5:
                 last_complete_check = now
@@ -713,11 +771,19 @@ async def watch_video_resource(
                     if not review_mode and not await _wait_for_resource_completed(page, resource):
                         logger.warn("视频分段已播完, 但页面尚未标记资源完成.", shift=True)
                     return True, False
-                if media_mismatch and (
+                if (
                     ended
-                    or (
-                        isinstance(media_duration, (int, float))
-                        and current_time >= media_duration - 1
+                    and isinstance(media_duration, (int, float))
+                    and media_duration > 0
+                    and current_time >= media_duration - 2
+                ) or (
+                    media_mismatch
+                    and (
+                        ended
+                        or (
+                            isinstance(media_duration, (int, float))
+                            and current_time >= media_duration - 1
+                        )
                     )
                 ):
                     if not review_mode:
@@ -901,6 +967,7 @@ async def run_ai_smart_course(
     logger,
     playback_enabled: asyncio.Event,
 ) -> CourseOutcome:
+    _record_run_summary(set(), set(), set(), course_url=home_url)
     page.set_default_timeout(10_000)
     started_at = time.monotonic()
     review_mode = getattr(config, "reviewMode", False) is True
@@ -1102,12 +1169,18 @@ async def run_ai_smart_course(
         for target in failed:
             logger.warn(f"- {target.label}", shift=True)
         _record_run_summary(
-            {t.title for t in pending}, {t.title for t in failed}, {t.title for t in uncertain}
+            {t.title for t in pending},
+            {t.title for t in failed},
+            {t.title for t in uncertain},
+            course_url=home_url,
         )
         return CourseOutcome.FAILED
     logger.info("ai-smart 课程全部必学资源已处理完成!", shift=True)
     logger.event("ai-smart 课程完成", 模式="学习")
     _record_run_summary(
-        {t.title for t in pending}, set(), {t.title for t in uncertain}
+        {t.title for t in pending},
+        set(),
+        {t.title for t in uncertain},
+        course_url=home_url,
     )
     return CourseOutcome.COMPLETED

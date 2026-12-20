@@ -390,34 +390,55 @@ class BackendRequestHandler(BaseHTTPRequestHandler):
         if action == "status":
             self._send_json(HTTPStatus.OK, snapshot)
             return
+        if action not in ("hide", "show", "toggle"):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "不支持的窗口操作", **snapshot},
+            )
+            return
+        if not snapshot.get("supported"):
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "ok": False,
+                    "error": "当前系统不支持切换播放窗口可见性",
+                    **snapshot,
+                },
+            )
+            return
         page = window_control.get_active_page()
         loop = window_control.get_active_loop()
         if page is None or loop is None or loop.is_closed():
             self._send_json(
-                HTTPStatus.CONFLICT, {"error": "当前没有运行中的浏览器", **snapshot}
+                HTTPStatus.CONFLICT,
+                {"ok": False, "error": "当前没有运行中的浏览器", **snapshot},
             )
             return
 
         async def _run() -> bool:
             if action == "show":
-                await window_control.display_window(page)
-            elif action == "hide":
-                await window_control.hide_window(page)
-            elif action == "toggle":
-                await window_control.toggle_window(page)
-            else:
-                raise ValueError("不支持的窗口操作")
-            return window_control.is_window_hidden(page)
+                return bool(await window_control.display_window(page))
+            if action == "hide":
+                return bool(await window_control.hide_window(page))
+            return bool(await window_control.toggle_window(page))
 
         try:
-            hidden = bool(asyncio.run_coroutine_threadsafe(_run(), loop).result(timeout=15))
-        except ValueError as exc:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-            return
+            ok = bool(asyncio.run_coroutine_threadsafe(_run(), loop).result(timeout=15))
         except Exception as exc:  # noqa: BLE001
-            self._send_json(HTTPStatus.BAD_GATEWAY, {"error": f"窗口操作失败: {exc}"})
+            self._send_json(
+                HTTPStatus.BAD_GATEWAY,
+                {
+                    "ok": False,
+                    "error": f"窗口操作失败: {exc}",
+                    **window_control.window_snapshot(),
+                },
+            )
             return
-        self._send_json(HTTPStatus.OK, {"available": True, "hidden": hidden})
+        updated = window_control.window_snapshot()
+        payload = {"ok": ok, **updated}
+        if not ok:
+            payload["error"] = "窗口操作未生效"
+        self._send_json(HTTPStatus.OK, payload)
 
     def _post_tasks_stop(self, _body: dict):
         state = self.server.manager.stop_task()

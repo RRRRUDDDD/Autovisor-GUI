@@ -433,6 +433,60 @@ async def get_browser_window(page: Page, backend=None) -> int | None:
     return await _locate_hwnd(page, resolved_backend)
 
 
+async def _hide_window_locked(page: Page, resolved_backend) -> bool:
+    hwnd = await _locate_hwnd(page, resolved_backend)
+    if not hwnd:
+        logger.warn("未找到播放窗口!")
+        return False
+
+    state = _get_state(page)
+    if state is None or state.hwnd != hwnd:
+        state = WindowState(hwnd=hwnd)
+        _set_state(page, state)
+
+    virtual_screen = resolved_backend.get_virtual_screen()
+    primary_screen = resolved_backend.get_primary_screen()
+    is_min = resolved_backend.is_minimized(hwnd)
+    is_max = resolved_backend.is_maximized(hwnd)
+    current_rect = resolved_backend.get_window_rect(hwnd)
+
+    # 仅当窗口当前处于屏幕内正常/最大化状态时刷新保存的原始位置，避免重复隐藏覆盖为屏幕外坐标
+    if not is_min and _is_valid_onscreen_rect(current_rect, virtual_screen):
+        state.saved_rect = current_rect
+        state.was_maximized = is_max
+    elif state.saved_rect is None:
+        state.saved_rect = WindowRect(
+            primary_screen.left,
+            primary_screen.top,
+            primary_screen.right,
+            primary_screen.bottom,
+        )
+        state.was_maximized = is_max
+
+    # 最大化或最小化窗口直接 SetWindowPos 移出屏幕会被系统限制，先静默恢复为普通态（不抢焦点）
+    if is_max or is_min or not resolved_backend.is_visible(hwnd):
+        resolved_backend.show_window(hwnd, SW_SHOWNOACTIVATE)
+
+    target_w = max(state.saved_rect.width, MIN_VALID_WINDOW_SIZE)
+    target_h = max(state.saved_rect.height, MIN_VALID_WINDOW_SIZE)
+    off_x, off_y = _compute_offscreen_position(virtual_screen)
+    ok = resolved_backend.set_window_pos(
+        hwnd,
+        off_x,
+        off_y,
+        target_w,
+        target_h,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+    )
+    if not ok:
+        logger.warn("移出播放窗口失败，窗口将保持当前状态。")
+        return False
+
+    state.hidden = True
+    logger.info("播放窗口已移至屏幕外后台运行,将在需要安全验证或重新登录时自动前置.")
+    return True
+
+
 async def hide_window(page: Page, backend=None) -> bool:
     """将浏览器窗口移出虚拟桌面范围外，保持渲染与脚本正常运行。"""
     resolved_backend = backend if backend is not None else _get_backend()
@@ -442,57 +496,54 @@ async def hide_window(page: Page, backend=None) -> bool:
         return False
 
     async with _get_lock(page):
-        hwnd = await _locate_hwnd(page, resolved_backend)
-        if not hwnd:
-            logger.warn("未找到播放窗口!")
-            return False
+        return await _hide_window_locked(page, resolved_backend)
 
-        state = _get_state(page)
-        if state is None or state.hwnd != hwnd:
-            state = WindowState(hwnd=hwnd)
-            _set_state(page, state)
 
-        virtual_screen = resolved_backend.get_virtual_screen()
-        primary_screen = resolved_backend.get_primary_screen()
-        is_min = resolved_backend.is_minimized(hwnd)
-        is_max = resolved_backend.is_maximized(hwnd)
-        current_rect = resolved_backend.get_window_rect(hwnd)
+async def _display_window_locked(page: Page, resolved_backend) -> bool:
+    hwnd = await _locate_hwnd(page, resolved_backend)
+    if not hwnd:
+        logger.warn("未找到播放窗口!")
+        return False
 
-        # 仅当窗口当前处于屏幕内正常/最大化状态时刷新保存的原始位置，避免重复隐藏覆盖为屏幕外坐标
-        if not is_min and _is_valid_onscreen_rect(current_rect, virtual_screen):
-            state.saved_rect = current_rect
-            state.was_maximized = is_max
-        elif state.saved_rect is None:
-            state.saved_rect = WindowRect(
-                primary_screen.left,
-                primary_screen.top,
-                primary_screen.right,
-                primary_screen.bottom,
-            )
-            state.was_maximized = is_max
+    state = _get_state(page)
+    if state is None or state.hwnd != hwnd:
+        state = WindowState(hwnd=hwnd)
+        _set_state(page, state)
 
-        # 最大化或最小化窗口直接 SetWindowPos 移出屏幕会被系统限制，先静默恢复为普通态（不抢焦点）
-        if is_max or is_min or not resolved_backend.is_visible(hwnd):
-            resolved_backend.show_window(hwnd, SW_SHOWNOACTIVATE)
+    virtual_screen = resolved_backend.get_virtual_screen()
+    primary_screen = resolved_backend.get_primary_screen()
 
-        target_w = max(state.saved_rect.width, MIN_VALID_WINDOW_SIZE)
-        target_h = max(state.saved_rect.height, MIN_VALID_WINDOW_SIZE)
-        off_x, off_y = _compute_offscreen_position(virtual_screen)
-        ok = resolved_backend.set_window_pos(
-            hwnd,
-            off_x,
-            off_y,
-            target_w,
-            target_h,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        )
-        if not ok:
-            logger.warn("移出播放窗口失败，窗口将保持当前状态。")
-            return False
+    if not resolved_backend.is_visible(hwnd):
+        resolved_backend.show_window(hwnd, SW_SHOW)
+    if resolved_backend.is_minimized(hwnd):
+        resolved_backend.show_window(hwnd, SW_RESTORE)
 
-        state.hidden = True
-        logger.info("播放窗口已移至屏幕外后台运行,将在需要安全验证或重新登录时自动前置.")
-        return True
+    restore_rect = _clamp_restore_rect(
+        state.saved_rect or resolved_backend.get_window_rect(hwnd),
+        primary_screen,
+        virtual_screen,
+    )
+    resolved_backend.set_window_pos(
+        hwnd,
+        restore_rect.left,
+        restore_rect.top,
+        restore_rect.width,
+        restore_rect.height,
+        SWP_SHOWWINDOW,
+    )
+    if state.was_maximized:
+        resolved_backend.show_window(hwnd, SW_MAXIMIZE)
+
+    resolved_backend.bring_to_foreground(hwnd)
+    if hasattr(page, "bring_to_front"):
+        try:
+            await page.bring_to_front()
+        except Exception:
+            pass
+
+    state.hidden = False
+    logger.info("播放窗口已自动前置.", shift=True)
+    return True
 
 
 async def display_window(page: Page, backend=None) -> bool:
@@ -505,50 +556,7 @@ async def display_window(page: Page, backend=None) -> bool:
         return True
 
     async with _get_lock(page):
-        hwnd = await _locate_hwnd(page, resolved_backend)
-        if not hwnd:
-            logger.warn("未找到播放窗口!")
-            return False
-
-        state = _get_state(page)
-        if state is None or state.hwnd != hwnd:
-            state = WindowState(hwnd=hwnd)
-            _set_state(page, state)
-
-        virtual_screen = resolved_backend.get_virtual_screen()
-        primary_screen = resolved_backend.get_primary_screen()
-
-        if not resolved_backend.is_visible(hwnd):
-            resolved_backend.show_window(hwnd, SW_SHOW)
-        if resolved_backend.is_minimized(hwnd):
-            resolved_backend.show_window(hwnd, SW_RESTORE)
-
-        restore_rect = _clamp_restore_rect(
-            state.saved_rect or resolved_backend.get_window_rect(hwnd),
-            primary_screen,
-            virtual_screen,
-        )
-        resolved_backend.set_window_pos(
-            hwnd,
-            restore_rect.left,
-            restore_rect.top,
-            restore_rect.width,
-            restore_rect.height,
-            SWP_SHOWWINDOW,
-        )
-        if state.was_maximized:
-            resolved_backend.show_window(hwnd, SW_MAXIMIZE)
-
-        resolved_backend.bring_to_foreground(hwnd)
-        if hasattr(page, "bring_to_front"):
-            try:
-                await page.bring_to_front()
-            except Exception:
-                pass
-
-        state.hidden = False
-        logger.info("播放窗口已自动前置.", shift=True)
-        return True
+        return await _display_window_locked(page, resolved_backend)
 
 
 def should_auto_hide(foreground: bool, minimized: bool, covered: bool) -> bool:
@@ -601,22 +609,39 @@ async def is_browser_mostly_covered(page: Page, backend=None) -> bool:
 
 
 async def toggle_window(page: Page, backend=None) -> bool:
-    """在「屏幕外」与「前台」之间切换播放窗口."""
-    state = _get_state(page)
-    if state is not None and state.hidden:
-        return await display_window(page, backend)
-    return await hide_window(page, backend)
+    """在「屏幕外」与「前台」之间切换播放窗口(在锁内原子读取状态并执行)."""
+    resolved_backend = backend if backend is not None else _get_backend()
+    if resolved_backend is None:
+        state = _get_state(page)
+        if state is not None and state.hidden:
+            return await display_window(page, backend=None)
+        return await hide_window(page, backend=None)
+    async with _get_lock(page):
+        state = _get_state(page)
+        if state is not None and state.hidden:
+            return await _display_window_locked(page, resolved_backend)
+        return await _hide_window_locked(page, resolved_backend)
 
 
-async def auto_hide_watch(page: Page, config, log, poll_seconds: float = 2.0) -> None:
+async def auto_hide_watch(
+    page: Page,
+    config,
+    log,
+    poll_seconds: float = 2.0,
+    verify_event: asyncio.Event | None = None,
+) -> None:
     """失焦自动移出: 连续失焦且窗口不可见/最小化达到配置秒数后移出屏幕外.
 
     - 由 config.autoHideOnBlurSeconds 控制, 0 表示关闭;
+    - 连接已有 Chrome (attach_existing_chrome=True) 时不启动，避免藏起用户自己的浏览器;
+    - 安全验证期间 (verify_event 未置位) 暂停并清零计时;
     - 窗口仍可见(双屏并排/半遮挡)时不计时;
     - 重新回到前台或已移出时计时清零.
     """
     limit = int(getattr(config, "autoHideOnBlurSeconds", 0) or 0)
     if limit <= 0 or sys.platform != "win32":
+        return
+    if getattr(config, "attach_existing_chrome", False):
         return
     backend = _get_backend()
     if backend is None:
@@ -626,6 +651,12 @@ async def auto_hide_watch(page: Page, config, log, poll_seconds: float = 2.0) ->
     while True:
         await asyncio.sleep(poll_seconds)
         try:
+            is_closed_fn = getattr(page, "is_closed", None)
+            if callable(is_closed_fn) and is_closed_fn():
+                return
+            if verify_event is not None and not verify_event.is_set():
+                blurred_since = None
+                continue
             state = _get_state(page)
             if state is not None and state.hidden:
                 blurred_since = None
@@ -655,6 +686,8 @@ async def auto_hide_watch(page: Page, config, log, poll_seconds: float = 2.0) ->
                 blurred_since = None
         except asyncio.CancelledError:
             raise
+        except TargetClosedError:
+            return
         except Exception:
             blurred_since = None
 
@@ -692,19 +725,31 @@ def clear_active_page(page=None) -> None:
 
 def window_snapshot() -> dict:
     """同步返回当前播放窗口状态, 供 /api/window 与前端轮询使用."""
-    page = _active_page
-    if page is None:
-        return {"available": False, "hidden": False, "foreground": False}
     backend = _get_backend()
+    supported = backend is not None
+    page = _active_page
+    if not supported or page is None:
+        return {
+            "available": False,
+            "supported": supported,
+            "hidden": False,
+            "foreground": False,
+        }
     state = _get_state(page)
-    if backend is None or state is None or not state.hwnd:
-        return {"available": True, "hidden": bool(state and state.hidden), "foreground": False}
+    if state is None or not state.hwnd:
+        return {
+            "available": True,
+            "supported": True,
+            "hidden": bool(state and state.hidden),
+            "foreground": False,
+        }
     foreground = backend.get_foreground_hwnd()
     is_foreground = bool(foreground) and (
         backend.get_root_window(foreground) == backend.get_root_window(state.hwnd)
     )
     return {
         "available": True,
+        "supported": True,
         "hidden": bool(state.hidden),
         "foreground": bool(is_foreground),
     }

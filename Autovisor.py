@@ -339,8 +339,16 @@ async def _main_impl(
                 "后台任务启动",
                 任务=", ".join(task.get_coro().__name__ for task in tasks),
             )
-            if getattr(config, "autoHideOnBlurSeconds", 0):
-                tasks.append(asyncio.create_task(auto_hide_watch(page, config, logger)))
+            if getattr(config, "autoHideOnBlurSeconds", 0) and not getattr(
+                config, "attach_existing_chrome", False
+            ):
+                tasks.append(
+                    asyncio.create_task(
+                        auto_hide_watch(
+                            page, config, logger, verify_event=ctx.verify_event
+                        )
+                    )
+                )
             window_hotkey = WindowHotkey(page, asyncio.get_running_loop(), logger)
             window_hotkey.register()
             monitor_task = asyncio.create_task(task_monitor(tasks))
@@ -379,12 +387,13 @@ async def _main_impl(
                         await notifier.notify_verify(
                             f"登录状态已失效且未配置账号密码，需要手动重新登录。\n课程：{course_url}"
                         )
-                    if should_hide_window(config):
+                    was_hidden = should_hide_window(config) or is_window_hidden(page)
+                    if was_hidden:
                         await display_window(page)
                     clear_cookies(ctx.cookie_path)
                     remember_login_cookies(None, ctx=ctx)
                     await ensure_login(context, page, None, config, modules, ctx=ctx)
-                    if should_hide_window(config):
+                    if was_hidden:
                         await hide_window(page)
                     if needs_hike_file_id_resolution(course_url):
                         course_url = await resolve_hike_playback_url(
@@ -609,17 +618,11 @@ async def _main_impl(
             if window_hotkey is not None:
                 window_hotkey.unregister()
                 window_hotkey = None
-            try:
-                clear_active_page(page)
-            except Exception:
-                pass
-            # 任务结束时把播放窗口移回屏幕内, 避免用户以为程序卡住
-            try:
-                if is_window_hidden(page):
-                    await display_window(page)
-                    logger.info("任务结束, 播放窗口已移回屏幕内.")
-            except Exception:
-                pass
+            if page is not None:
+                try:
+                    clear_active_page(page)
+                except Exception:
+                    pass
             if context is not None:
                 try:
                     await persist_login_cookies(context, ctx=ctx)
@@ -646,6 +649,17 @@ async def _main_impl(
                     shift=True,
                 )
             else:
+                # 仅在连接用户自己的 Chrome 时恢复隐藏状态；托管 Playwright 窗口直接关闭以免闪现抢焦点
+                if (
+                    getattr(config, "attach_existing_chrome", False)
+                    and page is not None
+                ):
+                    try:
+                        if is_window_hidden(page):
+                            await display_window(page)
+                            logger.info("任务结束, 播放窗口已移回屏幕内.")
+                    except Exception:
+                        pass
                 await session.close()
 
     logger.section("任务结束")

@@ -224,14 +224,15 @@ def _handle_mastery_progress(state: dict, fields: dict) -> bool:
     done = fields.get("已达标")
     done_i = int(done) if isinstance(done, (int, float)) else 0
     total_i = int(total)
+    done_clamped = max(0, min(done_i, total_i))
     state["masteryTotal"] = total_i
-    state["masteryDone"] = max(0, min(done_i, total_i))
-    state["masteryPercent"] = _clamp_pct(done_i / total_i * 100.0)
+    state["masteryDone"] = done_clamped
+    state["masteryPercent"] = _clamp_pct(done_clamped / total_i * 100.0)
     average = fields.get("平均掌握度")
     if isinstance(average, (int, float)):
         state["masteryAverage"] = round(float(average), 1)
     skipped = fields.get("免考")
-    desc = f"掌握度达标 {done_i}/{total_i}"
+    desc = f"掌握度达标 {done_clamped}/{total_i}"
     if isinstance(skipped, (int, float)) and skipped > 0:
         desc += f"（免考 {int(skipped)} 个已排除）"
     state["progressDesc"] = desc
