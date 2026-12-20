@@ -9,6 +9,7 @@ import queue
 import re
 import threading
 import time
+import weakref
 from urllib.parse import urlparse
 
 try:
@@ -48,10 +49,38 @@ logger = Logger()
 
 _HTTP_LOCAL = threading.local()
 _HTTP_SESSIONS_LOCK = threading.Lock()
-_HTTP_SESSIONS: set = set()
+_HTTP_SESSIONS: weakref.WeakSet = weakref.WeakSet()
 _HTTP_SESSION_EPOCH = 0
 _ORIGINAL_REQUESTS_POST = getattr(requests, "post", None) if requests is not None else None
 _ORIGINAL_REQUESTS_GET = getattr(requests, "get", None) if requests is not None else None
+
+
+class _ThreadSessionHolder:
+    """挂在 threading.local() 上的轻量包装器：线程退出时自动关闭并移出 WeakSet。"""
+
+    __slots__ = ("session", "epoch")
+
+    def __init__(self, session, epoch: int) -> None:
+        self.session = session
+        self.epoch = epoch
+
+    def close(self) -> None:
+        sess = self.session
+        self.session = None
+        self.epoch = -1
+        if sess is not None:
+            with _HTTP_SESSIONS_LOCK:
+                _HTTP_SESSIONS.discard(sess)
+            try:
+                sess.close()
+            except Exception:
+                pass
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
 
 
 class _StatelessCookiePolicy(DefaultCookiePolicy):
@@ -81,34 +110,32 @@ def _get_http_session():
     """返回当前线程复用的无状态 requests.Session 连接池（keep-alive 复用且支持集中关闭）。"""
     if requests is None:
         return None
-    sess = getattr(_HTTP_LOCAL, "session", None)
-    local_epoch = getattr(_HTTP_LOCAL, "epoch", -1)
+    holder = getattr(_HTTP_LOCAL, "holder", None)
+    sess = holder.session if holder is not None else None
+    local_epoch = holder.epoch if holder is not None else -1
+    old_holder = None
     with _HTTP_SESSIONS_LOCK:
         cur_epoch = _HTTP_SESSION_EPOCH
         if sess is None or local_epoch != cur_epoch:
+            old_holder = holder
             sess = requests.Session()
             try:
                 sess.cookies.set_policy(_StatelessCookiePolicy())
             except Exception:
                 pass
-            _HTTP_LOCAL.session = sess
-            _HTTP_LOCAL.epoch = cur_epoch
+            _HTTP_LOCAL.holder = _ThreadSessionHolder(sess, cur_epoch)
             _HTTP_SESSIONS.add(sess)
+    if old_holder is not None:
+        old_holder.close()
     return sess
 
 
 def close_http_session() -> None:
     """关闭并清理当前线程缓存的 HTTP Session。"""
-    sess = getattr(_HTTP_LOCAL, "session", None)
-    if sess is not None:
-        _HTTP_LOCAL.session = None
-        _HTTP_LOCAL.epoch = -1
-        with _HTTP_SESSIONS_LOCK:
-            _HTTP_SESSIONS.discard(sess)
-        try:
-            sess.close()
-        except Exception:
-            pass
+    holder = getattr(_HTTP_LOCAL, "holder", None)
+    if holder is not None:
+        _HTTP_LOCAL.holder = None
+        holder.close()
 
 
 def close_all_http_sessions() -> None:
@@ -118,8 +145,11 @@ def close_all_http_sessions() -> None:
         _HTTP_SESSION_EPOCH += 1
         sessions = list(_HTTP_SESSIONS)
         _HTTP_SESSIONS.clear()
-    _HTTP_LOCAL.session = None
-    _HTTP_LOCAL.epoch = -1
+    holder = getattr(_HTTP_LOCAL, "holder", None)
+    if holder is not None:
+        _HTTP_LOCAL.holder = None
+        holder.session = None
+        holder.epoch = -1
     for sess in sessions:
         try:
             sess.close()
@@ -290,30 +320,33 @@ def _post_with_fallback(
             attempt += 1
             continue
 
-        status = getattr(resp, "status_code", 200)
-        if (
-            status == 400
-            and fallback_body is not None
-            and fallback_body != current_body
-            and not fallback_used
-        ):
-            logger.debug(f"模型接口返回 400, 去掉可选参数后重试: {url}")
-            fallback_used = True
-            current_body = fallback_body
-            continue
-
-        if status >= 400:
-            detail = _extract_error_detail(resp)
-            message = _http_error_message(status, detail)
-            if status in NON_RETRYABLE_STATUS:
-                raise NonRetryableLLMError(message, status=status)
-            if _is_retryable_status(status) and attempt < retries:
-                logger.debug(f"模型接口返回 {status}, 第 {attempt + 1} 次退避重试: {url}")
-                time.sleep(_retry_delay(attempt))
-                attempt += 1
+        try:
+            status = getattr(resp, "status_code", 200)
+            if (
+                status == 400
+                and fallback_body is not None
+                and fallback_body != current_body
+                and not fallback_used
+            ):
+                logger.debug(f"模型接口返回 400, 去掉可选参数后重试: {url}")
+                fallback_used = True
+                current_body = fallback_body
                 continue
-            raise RuntimeError(message)
-        return resp.json()
+
+            if status >= 400:
+                detail = _extract_error_detail(resp)
+                message = _http_error_message(status, detail)
+                if status in NON_RETRYABLE_STATUS:
+                    raise NonRetryableLLMError(message, status=status)
+                if _is_retryable_status(status) and attempt < retries:
+                    logger.debug(f"模型接口返回 {status}, 第 {attempt + 1} 次退避重试: {url}")
+                    time.sleep(_retry_delay(attempt))
+                    attempt += 1
+                    continue
+                raise RuntimeError(message)
+            return resp.json()
+        finally:
+            _close_response(resp)
 
 
 def _close_response(resp) -> None:
@@ -917,14 +950,17 @@ def fetch_models(conf_override: dict | None, proxy: str = "") -> list[str]:
     except Exception as exc:
         raise RuntimeError(f"拉取模型列表失败: {exc}") from exc
 
-    if getattr(resp, "status_code", 200) >= 400:
-        detail = _extract_error_detail(resp)
-        raise RuntimeError(f"HTTP {resp.status_code}：{detail}" if detail else f"HTTP {resp.status_code}")
-
     try:
-        parsed = resp.json()
-    except Exception as exc:
-        raise RuntimeError("模型列表响应不是有效 JSON") from exc
+        if getattr(resp, "status_code", 200) >= 400:
+            detail = _extract_error_detail(resp)
+            raise RuntimeError(f"HTTP {resp.status_code}：{detail}" if detail else f"HTTP {resp.status_code}")
+
+        try:
+            parsed = resp.json()
+        except Exception as exc:
+            raise RuntimeError("模型列表响应不是有效 JSON") from exc
+    finally:
+        _close_response(resp)
 
     models: set[str] = set()
     if isinstance(parsed, dict):

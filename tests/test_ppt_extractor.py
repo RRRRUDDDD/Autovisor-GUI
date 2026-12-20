@@ -191,13 +191,16 @@ class DownloadTests(unittest.TestCase):
             pass
 
     def test_download_extracts_and_removes_temp_file(self):
+        from unittest.mock import patch
+
         data = make_pptx({1: slide_xml("下载课件")})
         session = FakeDownloadSession(FakeDownloadResponse(data))
-        text = download_and_extract(
-            "https://example.com/lesson.pptx",
-            session=session,
-            temp_dir=self.temp_dir,
-        )
+        with patch("tempfile.mkstemp", side_effect=AssertionError("不应创建临时文件")):
+            text = download_and_extract(
+                "https://example.com/lesson.pptx",
+                session=session,
+                temp_dir=self.temp_dir,
+            )
         self.assertIn("下载课件", text)
         self.assertEqual(os.listdir(self.temp_dir), [])
         self.assertTrue(session.response.closed)

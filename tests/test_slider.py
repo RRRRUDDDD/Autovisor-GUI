@@ -164,6 +164,54 @@ class CaptchaCommonAndRouterTests(unittest.TestCase):
             {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"},
         )
 
+    def test_effective_proxy_reads_llm_config_runtime_proxy_fallback(self):
+        from modules import captcha_common, llm_config
+
+        prev_llm_proxy = llm_config.get_runtime_proxy()
+        captcha_common.set_captcha_proxy("")
+        llm_config.set_proxy("http://127.0.0.1:7891")
+        try:
+            self.assertEqual(captcha_common._effective_proxy(), "http://127.0.0.1:7891")
+            captcha_common.set_captcha_proxy("http://127.0.0.1:7892")
+            self.assertEqual(captcha_common._effective_proxy(), "http://127.0.0.1:7892")
+            self.assertEqual(
+                captcha_common._effective_proxy("http://127.0.0.1:7893"),
+                "http://127.0.0.1:7893",
+            )
+        finally:
+            captcha_common.set_captcha_proxy("")
+            llm_config.set_proxy(prev_llm_proxy)
+
+    def test_drag_element_horizontally_releases_mouse_on_move_error(self):
+        import asyncio
+        from modules import captcha_common
+
+        events = []
+
+        class _FakeMouse:
+            async def move(self, x, y):
+                events.append(("move", x, y))
+                if len(events) >= 3:
+                    raise RuntimeError("page closed")
+
+            async def down(self):
+                events.append(("down",))
+
+            async def up(self):
+                events.append(("up",))
+
+        class _FakeElement:
+            async def bounding_box(self):
+                return {"x": 10.0, "y": 20.0, "width": 40.0, "height": 40.0}
+
+        target = type("_Target", (), {"mouse": _FakeMouse()})()
+        with self.assertRaises(RuntimeError):
+            asyncio.run(
+                captcha_common.drag_element_horizontally(target, _FakeElement(), 80.0)
+            )
+        self.assertIn(("down",), events)
+        self.assertEqual(events[-1], ("up",))
+
 
 class YidunDomGeometryTests(unittest.TestCase):
     def test_uses_dom_ratio_when_boxes_complete(self):

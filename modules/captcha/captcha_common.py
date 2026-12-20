@@ -38,9 +38,9 @@ def _effective_proxy(proxy: str | None = None) -> str:
     if _RUNTIME_PROXY:
         return _RUNTIME_PROXY
     try:
-        from modules import llm
+        from modules import llm_config
 
-        return str(getattr(llm, "_RUNTIME_PROXY", "") or "").strip()
+        return str(llm_config.get_runtime_proxy() or "").strip()
     except Exception:
         return ""
 
@@ -163,15 +163,20 @@ async def drag_element_horizontally(
     await mouse.move(start_x, start_y)
     await asyncio.sleep(random.uniform(0.10, 0.20))
     await mouse.down()
-    await asyncio.sleep(random.uniform(0.08, 0.16))
+    try:
+        await asyncio.sleep(random.uniform(0.08, 0.16))
 
-    x = start_x
-    for dx, dy, delay in gen_track(distance):
-        x += dx
-        await mouse.move(x, start_y + dy)
-        await asyncio.sleep(delay / 1000)
-    await asyncio.sleep(random.uniform(0.08, 0.15))
-    await mouse.up()
+        x = start_x
+        for dx, dy, delay in gen_track(distance):
+            x += dx
+            await mouse.move(x, start_y + dy)
+            await asyncio.sleep(delay / 1000)
+        await asyncio.sleep(random.uniform(0.08, 0.15))
+    finally:
+        try:
+            await mouse.up()
+        except Exception:
+            pass
 
 
 def _download_bytes_requests(url: str, *, proxy: str | None = None) -> bytes:
@@ -179,7 +184,16 @@ def _download_bytes_requests(url: str, *, proxy: str | None = None) -> bytes:
     kwargs = {"timeout": 15}
     if proxies:
         kwargs["proxies"] = proxies
-    return requests.get(url, **kwargs).content
+    resp = requests.get(url, **kwargs)
+    try:
+        return resp.content
+    finally:
+        close = getattr(resp, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
 
 
 async def fetch_image_bytes(

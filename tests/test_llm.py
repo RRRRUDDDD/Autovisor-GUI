@@ -1056,6 +1056,71 @@ class OpenAiStreamTests(unittest.TestCase):
             thread.join(timeout=3)
             llm.close_all_http_sessions()
 
+    def test_short_lived_threads_do_not_leak_http_sessions(self):
+        import gc
+        import threading
+        from modules import llm_client
+
+        llm_client.close_all_http_sessions()
+        self.assertEqual(len(llm_client._HTTP_SESSIONS), 0)
+
+        def _worker():
+            sess = llm_client._get_http_session()
+            self.assertIsNotNone(sess)
+
+        threads = [threading.Thread(target=_worker) for _ in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5)
+        del threads
+        gc.collect()
+        self.assertEqual(len(llm_client._HTTP_SESSIONS), 0)
+
+    def test_post_with_fallback_and_fetch_models_close_responses(self):
+        from modules import llm_client
+
+        closed = []
+
+        class _TrackResp:
+            def __init__(self, status_code, payload):
+                self.status_code = status_code
+                self._payload = payload
+                self.text = json.dumps(payload)
+
+            def json(self):
+                return self._payload
+
+            def close(self):
+                closed.append(self.status_code)
+
+        resps = [_TrackResp(400, {"error": "bad"}), _TrackResp(200, {"ok": True})]
+        with patch.object(llm_client, "_http_post", side_effect=resps):
+            data = llm_client._post_with_fallback(
+                "https://example.com/v1/chat/completions",
+                {},
+                {"model": "m", "temperature": 0},
+                {"model": "m"},
+                None,
+            )
+        self.assertEqual(data, {"ok": True})
+        self.assertEqual(closed, [400, 200])
+
+        closed.clear()
+        with patch.object(
+            llm_client, "_http_get", return_value=_TrackResp(500, {"error": "oops"})
+        ):
+            with self.assertRaises(RuntimeError):
+                llm_client.fetch_models(
+                    {
+                        "provider": "openai",
+                        "apiFormat": "openai",
+                        "apiBase": "https://example.com/v1",
+                        "apiKey": "sk-test",
+                    }
+                )
+        self.assertEqual(closed, [500])
+
 
 if __name__ == "__main__":
     unittest.main()

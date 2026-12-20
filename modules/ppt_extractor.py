@@ -1,17 +1,17 @@
 # -*- coding: utf-8 -*-
 """知识点 PPT 课件文本提取 (零依赖, 仅标准库).
 
-流程: 知识点资源列表 -> 下载 .pptx 到临时文件 -> zipfile 读取 slide XML
--> ElementTree 提取段落/表格文本 -> 删除临时文件 -> 返回可注入 Prompt 的纯文本.
+流程: 知识点资源列表 -> 流式下载 .pptx 字节 -> 内存 zipfile 读取 slide XML
+-> ElementTree 提取段落/表格文本 -> 返回可注入 Prompt 的纯文本.
 
 旧版 .ppt/.pdf、损坏包、超限下载都会静默降级为空串, 不影响考试主流程.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import io
 import os
 import re
-import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -32,15 +32,17 @@ A_TR = f"{{{NS_A}}}tr"
 A_TC = f"{{{NS_A}}}tc"
 
 SLIDE_PATTERN = re.compile(r"^ppt/slides/slide(\d+)\.xml$", re.IGNORECASE)
+_CLEAN_WS_RE = re.compile(r"[ \t\u3000\xa0]+")
 ZIP_MAGIC = b"PK\x03\x04"
 MAX_DOWNLOAD_BYTES = 30 * 1024 * 1024
 DOWNLOAD_TIMEOUT = 30
 DEFAULT_TOTAL_CHARS = 12000
 DEFAULT_PER_PPT_CHARS = 12000
+DEFAULT_CACHE_LIMIT = 32
 
 
 def _clean_line(text: str) -> str:
-    return re.sub(r"[ \t\u3000\xa0]+", " ", text or "").strip()
+    return _CLEAN_WS_RE.sub(" ", text or "").strip()
 
 
 def _collect_slide_lines(element, lines: list[str]) -> None:
@@ -192,7 +194,8 @@ def download_and_extract(
     temp_dir: str | Path | None = None,
     per_ppt_char_limit: int = DEFAULT_PER_PPT_CHARS,
 ) -> str:
-    """下载到临时文件后提取, 并保证 finally 删除临时文件."""
+    """下载 .pptx 字节流后直接在内存中提取文本（保留 temp_dir 形参兼容旧签名）."""
+    del temp_dir
     data = download_pptx(
         url,
         session=session,
@@ -203,30 +206,7 @@ def download_and_extract(
     )
     if data is None:
         return ""
-    descriptor = None
-    path = None
-    try:
-        descriptor, path = tempfile.mkstemp(
-            prefix="autovisor-ppt-", suffix=".pptx", dir=temp_dir
-        )
-        with os.fdopen(descriptor, "wb") as file:
-            descriptor = None
-            file.write(data)
-        return truncate_text(extract_pptx(path), per_ppt_char_limit)
-    except OSError as exc:
-        logger.debug(f"解析 PPT 失败: {exc}")
-        return ""
-    finally:
-        if descriptor is not None:
-            try:
-                os.close(descriptor)
-            except OSError:
-                pass
-        if path:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+    return truncate_text(extract_pptx_bytes(data), per_ppt_char_limit)
 
 
 def _study_completed(item: dict, detail: dict) -> bool:
@@ -304,6 +284,7 @@ class PptExtractor:
         total_char_limit: int = DEFAULT_TOTAL_CHARS,
         per_ppt_char_limit: int = DEFAULT_PER_PPT_CHARS,
         temp_dir: str | Path | None = None,
+        max_cache_entries: int = DEFAULT_CACHE_LIMIT,
     ):
         self.proxy = proxy
         self.session = session
@@ -312,7 +293,8 @@ class PptExtractor:
         self.total_char_limit = max(0, int(total_char_limit))
         self.per_ppt_char_limit = max(0, int(per_ppt_char_limit))
         self.temp_dir = temp_dir
-        self._cache: dict[str, str] = {}
+        self.max_cache_entries = max(1, int(max_cache_entries))
+        self._cache: OrderedDict[str, str] = OrderedDict()
 
     def clear_cache(self) -> None:
         self._cache.clear()
@@ -320,6 +302,7 @@ class PptExtractor:
     def extract_url(self, url: str, *, referer: str = "") -> str:
         cached = self._cache.get(url)
         if cached is not None:
+            self._cache.move_to_end(url)
             return cached
         text = download_and_extract(
             url,
@@ -331,11 +314,11 @@ class PptExtractor:
             temp_dir=self.temp_dir,
             per_ppt_char_limit=self.per_ppt_char_limit,
         )
-        if text:
-            self._cache[url] = text
-        else:
-            # 负缓存: 非 .pptx 或 404 链接不必在后续轮次反复下载
-            self._cache[url] = ""
+        # 负缓存: 非 .pptx 或 404 链接不必在后续轮次反复下载
+        self._cache[url] = text or ""
+        self._cache.move_to_end(url)
+        while len(self._cache) > self.max_cache_entries:
+            self._cache.popitem(last=False)
         return text
 
     def collect(

@@ -487,6 +487,23 @@ class CasSsoTests(unittest.TestCase):
         t.join(timeout=3.0)
         self.assertEqual(lock_acquired_concurrently, [True])
 
+    def test_exam_api_user_agent_exposes_custom_and_default_value(self):
+        custom = ExamApi([], user_agent="CustomAgent/2.0")
+        try:
+            self.assertEqual(custom.user_agent, "CustomAgent/2.0")
+        finally:
+            custom.close()
+
+        default_api = ExamApi([])
+        try:
+            self.assertTrue(isinstance(default_api.user_agent, str) and len(default_api.user_agent) > 0)
+            self.assertEqual(
+                default_api.user_agent,
+                str(default_api.session.headers.get("User-Agent", "")),
+            )
+        finally:
+            default_api.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -150,6 +150,91 @@ class InstallerTests(unittest.TestCase):
         with patch("modules.installer.import_module", side_effect=fake_import):
             self.assertIsNone(load_preinstalled_modules())
 
+    def test_start_raises_runtime_error_when_mirrors_unavailable(self):
+        with (
+            patch("modules.installer.os.name", "nt"),
+            patch("modules.installer.load_preinstalled_modules", return_value=None),
+            patch("modules.installer.is_installed", return_value=(None, False)),
+            patch("modules.installer.test_mirrors", return_value=[]),
+            patch("modules.installer.os.makedirs"),
+            patch("modules.installer.add_runtime_search_paths"),
+        ):
+            with self.assertRaises(RuntimeError):
+                start(config_obj=SimpleNamespace(mirrors={}, proxy=""))
+
+    def test_download_wheel_uses_timeout_proxies_and_64k_chunks(self):
+        import io
+        import os
+        import tempfile
+        import zipfile
+        from modules.installer import download_wheel
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("dummy.txt", "ok")
+        wheel_bytes = buf.getvalue()
+
+        calls = []
+        chunk_sizes = []
+
+        class _FakeResp:
+            def __init__(self, *, text="", body=b""):
+                self.text = text
+                self._body = body
+                self.headers = {"content-length": str(len(body))}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def raise_for_status(self):
+                pass
+
+            def iter_content(self, chunk_size=512):
+                chunk_sizes.append(chunk_size)
+                yield self._body
+
+        py_tag = f"cp{__import__('sys').version_info.major}{__import__('sys').version_info.minor}"
+        arch = __import__("modules.installer", fromlist=["get_system_arch"]).get_system_arch()
+        whl_name = f"numpy-1.26.4-{py_tag}-{py_tag}-{arch}.whl"
+
+        def _fake_get(url, **kwargs):
+            calls.append((url, kwargs))
+            if url.endswith("/simple/numpy/"):
+                return _FakeResp(text=f'<a href="{whl_name}">{whl_name}</a>')
+            return _FakeResp(body=wheel_bytes)
+
+        old_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as td:
+            os.chdir(td)
+            try:
+                with (
+                    patch("modules.installer.requests.get", side_effect=_fake_get),
+                    patch("modules.installer.show_progress"),
+                ):
+                    out = download_wheel(
+                        "测试源",
+                        "https://mirror.example",
+                        "numpy",
+                        "1.26.4",
+                        config_obj=SimpleNamespace(proxy="http://127.0.0.1:7890"),
+                    )
+                self.assertEqual(out, whl_name)
+                self.assertTrue(os.path.isfile(os.path.join(td, whl_name)))
+            finally:
+                os.chdir(old_cwd)
+
+        self.assertEqual(len(calls), 2)
+        for _, kw in calls:
+            self.assertEqual(kw.get("timeout"), (10, 60))
+            self.assertEqual(
+                kw.get("proxies"),
+                {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"},
+            )
+        self.assertEqual(chunk_sizes, [64 * 1024])
+
 
 if __name__ == "__main__":
     unittest.main()

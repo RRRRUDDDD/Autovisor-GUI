@@ -241,8 +241,12 @@ class ZhsApiClient:
         self.session = build_session(
             cookies, proxy, user_agent, total_retries=total_retries
         )
+        self.user_agent = str(user_agent or "").strip() or str(
+            self.session.headers.get("User-Agent", "")
+        )
         # 仅保护 Cookie / SSO 状态变更与快照克隆，不在普通网络 I/O 期间持锁
         self.lock = threading.RLock()
+        self._sso_lock = threading.RLock()
         self._exam_sso_ready = False
         self._no_retry_session: requests.Session | None = None
 
@@ -352,6 +356,7 @@ class ZhsApiClient:
         extra_fields: dict | None = None,
         timeout: int | None = None,
         allow_retry: bool | None = None,
+        session=None,
     ) -> dict:
         effective_timeout = self.timeout if timeout is None else timeout
         effective_retry = strategy.allow_retry if allow_retry is None else bool(allow_retry)
@@ -371,18 +376,22 @@ class ZhsApiClient:
             form.update(extra_fields)
 
         method = (method or "POST").upper()
-        session = self.session if effective_retry else self._get_no_retry_session()
+        active_session = (
+            session
+            if session is not None
+            else (self.session if effective_retry else self._get_no_retry_session())
+        )
         if method == "GET":
-            response = session.get(url, params=form, timeout=effective_timeout)
+            response = active_session.get(url, params=form, timeout=effective_timeout)
         elif strategy.content_type == "json":
-            response = session.post(
+            response = active_session.post(
                 url,
                 data=json.dumps(form),
                 headers={"Content-Type": "application/json;charset=UTF-8"},
                 timeout=effective_timeout,
             )
         else:
-            response = session.post(url, data=form, timeout=effective_timeout)
+            response = active_session.post(url, data=form, timeout=effective_timeout)
 
         response.raise_for_status()
         if strategy.raw_response:
@@ -420,7 +429,7 @@ class ZhsApiClient:
     def _cas_login(self, service: str) -> tuple[str | None, int]:
         """请求 CAS 登录入口, 返回 (service 票据地址, HTTP 状态码)."""
         url = f"{CAS_LOGIN}?service={service}"
-        with self.lock:
+        with self._sso_lock:
             response = self.session.get(url, allow_redirects=False, timeout=self.timeout)
             status = int(getattr(response, "status_code", 0) or 0)
             headers = getattr(response, "headers", {}) or {}
@@ -449,14 +458,16 @@ class ZhsApiClient:
 
         已换票则直接返回; force=True 时会重置状态重新换票.
         """
-        with self.lock:
-            if self._exam_sso_ready and not force:
-                return
+        with self._sso_lock:
+            with self.lock:
+                if self._exam_sso_ready and not force:
+                    return
             ticket_url, _ = self._cas_login(EXAM_SSO_SERVICE)
-            if not ticket_url:
-                self._exam_sso_ready = False
-                raise SessionExpiredError("CAS 未签发考试会话票据, 请重新登录智慧树.")
-            self._exam_sso_ready = True
+            with self.lock:
+                if not ticket_url:
+                    self._exam_sso_ready = False
+                    raise SessionExpiredError("CAS 未签发考试会话票据, 请重新登录智慧树.")
+                self._exam_sso_ready = True
 
     def verify_session_status(self) -> SessionStatus:
         """用 CAS + getLoginUserInfo 判断登录态: OK / EXPIRED / UNAVAILABLE.

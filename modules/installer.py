@@ -9,6 +9,7 @@ import glob
 import requests
 from urllib.parse import urldefrag, urljoin
 from importlib import import_module
+from modules.http_utils import build_requests_proxies
 from modules.progress import show_progress
 from modules.logger import Logger
 from modules.configs import Config
@@ -217,10 +218,16 @@ def download_wheel(mirror_name, base_url, package_name, version=None, config_obj
     # 构造 URL
     package_url = f"{base_url}/simple/{package_name}/"
 
+    proxies = build_requests_proxies(getattr(config_obj, "proxy", ""))
+    req_kwargs = {"headers": MIRROR_HEADERS, "timeout": (10, 60)}
+    if proxies:
+        req_kwargs["proxies"] = proxies
+
     # 发送请求，找到匹配的 .whl 文件
     logger.info(f"正在从镜像源下载 {package_name}.whl 文件...")
-    response = requests.get(package_url, headers=MIRROR_HEADERS)
-    response.raise_for_status()
+    with requests.get(package_url, **req_kwargs) as response:
+        response.raise_for_status()
+        index_html = response.text
     validate_python_version()
     # 获取当前 Python 与系统架构
     arch = get_system_arch()
@@ -228,7 +235,7 @@ def download_wheel(mirror_name, base_url, package_name, version=None, config_obj
     abi_tag = python_tag
     # 匹配 .whl 文件链接，再按 Python、ABI、平台和版本筛选
     pattern = re.compile(r"href=[\"']([^\"']+\.whl(?:#[^\"']*)?)[\"']", re.IGNORECASE)
-    whl_links = [link for link in pattern.findall(response.text)
+    whl_links = [link for link in pattern.findall(index_html)
                  if is_compatible_wheel(link, package_name, version, python_tag, abi_tag, arch)]
     if not whl_links:
         raise ValueError(f"没有找到合适版本的 {package_name}.whl 文件!")
@@ -239,15 +246,28 @@ def download_wheel(mirror_name, base_url, package_name, version=None, config_obj
     wheel_url = build_wheel_url(package_url, wheel_link)
     whl_path = os.path.basename(wheel_url)
 
-    # 下载 .whl 文件
-    response = requests.get(wheel_url, headers=MIRROR_HEADERS, stream=True)
-    response.raise_for_status()
-    total_size = int(response.headers.get('content-length', 0))
-    with open(whl_path, 'wb') as f:
-        for chunk in response.iter_content(chunk_size=512):
-            if chunk:
-                f.write(chunk)
-                show_progress("下载进度:", current=f.tell(), total=total_size)
+    # 下载 .whl 文件（64KB 分片并节流进度上报，避免高频写盘与 SSE 刷屏）
+    with requests.get(wheel_url, stream=True, **req_kwargs) as response:
+        response.raise_for_status()
+        total_size = int(response.headers.get('content-length', 0))
+        downloaded = 0
+        last_report_bytes = 0
+        last_report_time = 0.0
+        with open(whl_path, 'wb') as f:
+            for chunk in response.iter_content(chunk_size=64 * 1024):
+                if chunk:
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    now = time.monotonic()
+                    if (
+                        now - last_report_time >= 0.15
+                        or downloaded - last_report_bytes >= 256 * 1024
+                    ):
+                        show_progress("下载进度:", current=downloaded, total=total_size)
+                        last_report_time = now
+                        last_report_bytes = downloaded
+        if downloaded > last_report_bytes:
+            show_progress("下载进度:", current=downloaded, total=total_size)
 
     if not zipfile.is_zipfile(whl_path):
         os.remove(whl_path)
@@ -382,13 +402,13 @@ def start(config_obj=None):
         if not exist:
             if mirrors is None:  # 仅在首次遇到导入失败时测试镜像
                 mirrors = test_mirrors(config_obj)
-                if not mirrors:  # 如果所有镜像都失败，直接退出
+                if not mirrors:  # 如果所有镜像都失败，抛异常由调用方处理
                     logger.error("没有可用的镜像源，程序终止!")
-                    sys.exit(-1)
+                    raise RuntimeError("没有可用的镜像源，无法下载自动滑块依赖")
             module = install_package(package, version, mirrors, config_obj)
             if not module:
                 logger.save()
-                sys.exit(-1)  # 下载或安装失败，立即退出
+                raise RuntimeError(f"下载或安装依赖 {package}-{version} 失败")
         modules.append(module)
 
     return modules
@@ -401,4 +421,7 @@ mapping = {
 }
 
 if __name__ == "__main__":
-    start()
+    try:
+        start()
+    except RuntimeError:
+        sys.exit(1)
