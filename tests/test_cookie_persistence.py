@@ -208,7 +208,11 @@ class EnsureLoginCookieSafetyTests(unittest.IsolatedAsyncioTestCase):
         class _FakePage:
             url = "https://passport.zhihuishu.com/login"
 
-            async def goto(self, _url, **_kwargs):
+            def __init__(self):
+                self.goto_calls = []
+
+            async def goto(self, url, **kwargs):
+                self.goto_calls.append((url, kwargs))
                 return None
 
         class _FakeLog:
@@ -232,6 +236,9 @@ class EnsureLoginCookieSafetyTests(unittest.IsolatedAsyncioTestCase):
             password="p",
             proxy="",
         )
+        ctx_obj = _Context([])
+        ctx_obj.clear_cookies = mock.AsyncMock()
+        page_obj = _FakePage()
         with (
             mock.patch.object(auth_flow, "_get_logger", return_value=fake_log),
             mock.patch.object(auth_flow, "_get_cookie_path", return_value="fake/cookies.json"),
@@ -241,41 +248,47 @@ class EnsureLoginCookieSafetyTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(auth_flow, "remember_login_cookies") as remember_mock,
             mock.patch.object(auth_flow, "auto_login", new=mock.AsyncMock()) as auto_login_mock,
         ):
-            res = await auth_flow.ensure_login(_Context([]), _FakePage(), [_cookie("CASTGC")], cfg)
-        return res, clear_mock, remember_mock, auto_login_mock, fake_log
+            res = await auth_flow.ensure_login(ctx_obj, page_obj, [_cookie("CASTGC")], cfg)
+        return res, clear_mock, remember_mock, auto_login_mock, fake_log, ctx_obj, page_obj
 
     async def test_deletes_cookies_only_when_verify_returns_expired(self):
         from modules.zhs_api import SessionStatus
 
-        res, clear_mock, remember_mock, auto_login_mock, _log = await self._run_ensure_login(
+        res, clear_mock, remember_mock, auto_login_mock, _log, ctx_obj, page_obj = await self._run_ensure_login(
             SessionStatus.EXPIRED
         )
         self.assertFalse(res)
         clear_mock.assert_called_once_with("fake/cookies.json")
         remember_mock.assert_called_once_with(None, ctx=None)
+        ctx_obj.clear_cookies.assert_awaited_once()
+        self.assertEqual(len(page_obj.goto_calls), 2)
         auto_login_mock.assert_awaited_once()
 
     async def test_preserves_cookies_when_verify_returns_unavailable(self):
         from modules.zhs_api import SessionStatus
 
-        res, clear_mock, remember_mock, auto_login_mock, log = await self._run_ensure_login(
+        res, clear_mock, remember_mock, auto_login_mock, log, ctx_obj, page_obj = await self._run_ensure_login(
             SessionStatus.UNAVAILABLE
         )
         self.assertFalse(res)
         clear_mock.assert_not_called()
         remember_mock.assert_not_called()
+        ctx_obj.clear_cookies.assert_not_awaited()
+        self.assertEqual(len(page_obj.goto_calls), 1)
         auto_login_mock.assert_awaited_once()
         self.assertTrue(any("保留" in msg for msg in log.warns))
 
     async def test_preserves_cookies_when_verify_returns_ok(self):
         from modules.zhs_api import SessionStatus
 
-        res, clear_mock, remember_mock, auto_login_mock, _log = await self._run_ensure_login(
+        res, clear_mock, remember_mock, auto_login_mock, _log, ctx_obj, page_obj = await self._run_ensure_login(
             SessionStatus.OK
         )
         self.assertFalse(res)
         clear_mock.assert_not_called()
         remember_mock.assert_not_called()
+        ctx_obj.clear_cookies.assert_not_awaited()
+        self.assertEqual(len(page_obj.goto_calls), 1)
         auto_login_mock.assert_awaited_once()
 
 

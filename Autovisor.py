@@ -693,6 +693,13 @@ def parse_args():
         action="store_true",
         help="清理本地题库缓存（SQLite 与兼容 JSON 快照）",
     )
+    parser.add_argument(
+        "--login-timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="等待登录完成超时时间/秒(0 表示不限制, 非交互模式默认 120 秒)",
+    )
     return parser.parse_args()
 
 
@@ -738,6 +745,12 @@ def cli() -> int:
         config = Config(config_path, mirrors_path)
         logger.configure_from_config(config)
         config.apply_cli_overrides(args)
+        if (
+            config.login_timeout_seconds is None
+            and not os.environ.get("AUTOVISOR_LOGIN_TIMEOUT", "").strip()
+            and not (sys.stdin is not None and sys.stdin.isatty())
+        ):
+            config.login_timeout_seconds = 120.0
         notifier = Notifier.from_config(config, logger=logger)
         updater.check_for_update(logger, proxy=config.proxy)
         logger.context(配置文件=config_path)
@@ -824,6 +837,8 @@ def cli() -> int:
             logger.error(f"依赖文件缺失: {exc.filename},请重新安装程序!")
         elif isinstance(exc, UnicodeDecodeError):
             logger.error("配置文件编码错误,保存时请选择UTF-8或GBK编码!")
+        elif isinstance(exc, TimeoutError):
+            logger.error(f"登录或运行超时: {exc}")
         else:
             logger.error("系统出错,请检查后重新启动!")
         if notifier is not None:

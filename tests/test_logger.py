@@ -594,5 +594,65 @@ class LogProductionTests(unittest.TestCase):
         self.assertIn("第三行依然保留", redacted_multi)
 
 
+class ConsoleAnsiAndProgressThrottleTests(LogFileTestCase):
+    def test_console_omits_ansi_and_cr_when_not_tty(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        buf = StringIO()
+        with redirect_stdout(buf):
+            self.logger.info("hello info")
+            self.logger.warn("hello warn", shift=True)
+            self.logger.error("hello err", with_context=False)
+        out = buf.getvalue()
+        self.assertNotIn("\033[", out)
+        self.assertNotIn("\r", out)
+        self.assertIn("[INFO] hello info", out)
+        self.assertIn("[WARN] hello warn", out)
+        self.assertIn("[ERROR] hello err", out)
+
+    def test_console_uses_ansi_when_stdout_is_tty(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        class _TtyIO(StringIO):
+            def isatty(self):
+                return True
+
+        buf = _TtyIO()
+        with mock.patch.dict(os.environ, {"NO_COLOR": ""}, clear=False), redirect_stdout(buf):
+            self.logger.info("tty info")
+        out = buf.getvalue()
+        self.assertIn("\033[32m[INFO]\033[0m tty info", out)
+
+    def test_nontty_course_progress_throttles_frequent_updates(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from modules import progress
+
+        progress.reset_nontty_progress_state()
+        self.addCleanup(progress.reset_nontty_progress_state)
+
+        clock = FakeClock()
+        buf = StringIO()
+        with (
+            mock.patch("modules.progress.time.monotonic", clock),
+            redirect_stdout(buf),
+        ):
+            # 模拟 12 次 0.5s 轮询（0%~1%），非 TTY 仅首条输出，不重复刷屏
+            for sec in range(12):
+                progress.show_course_progress("复习进度:", cur_time=sec * 0.05, limit_time=60)
+                clock.advance(0.5)
+            # 经过 60s 再输出一次
+            clock.advance(60)
+            progress.show_course_progress("复习进度:", cur_time=1.5, limit_time=60)
+            # 进度跨过 >= 5% 再输出一次
+            progress.show_course_progress("复习进度:", cur_time=6.0, limit_time=60)
+
+        lines = buf.getvalue().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertNotIn("\r", buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

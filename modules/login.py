@@ -4,10 +4,18 @@ from playwright.async_api import Error as PlaywrightError, Page, TimeoutError
 
 
 LOGIN_HOSTS = {"login.zhihuishu.com", "passport.zhihuishu.com"}
-# 手机号/账号登录选项卡: 兼容新版 login.zhihuishu.com 与旧版 passport.zhihuishu.com
+# 账号/密码登录选项卡: 兼容新版 login.zhihuishu.com 与旧版 passport.zhihuishu.com
 LOGIN_TAB_SELECTOR = "[id='tab-1.1'], #qSignin"
-LOGIN_USERNAME_SELECTOR = "input[name='mobile'], #lUsername"
-LOGIN_PASSWORD_SELECTOR = "input[type='password'], #lPassword"
+# 账号输入框: 新版登录页(2026-12)把 name 从 mobile 改成 username, 旧选择器保留兜底;
+# placeholder 与 autocomplete 作为最后一道兜底, 避免改版后直接找不到控件。
+LOGIN_USERNAME_SELECTOR = (
+    "input[name='username'], input[name='mobile'], #lUsername, "
+    "input[autocomplete='username'], input[placeholder*='手机号'], input[placeholder*='用户名']"
+)
+LOGIN_PASSWORD_SELECTOR = (
+    "input[name='password'], input[type='password'], #lPassword, "
+    "input[autocomplete='current-password']"
+)
 LOGIN_SUBMIT_SELECTOR = ".btn-block__grandient_login, .wall-sub-btn, button[type='submit']"
 # 登录失败提示: 兼容新版 Element Plus 提示与旧版表单字段/弹层提示
 LOGIN_ERROR_SELECTORS = (
@@ -17,6 +25,38 @@ LOGIN_ERROR_SELECTORS = (
     ".error-tips-pop",
     ".form-ipt-error",
 )
+# 登录表单加载超时(毫秒): 页面通常 3~5 秒渲染完成, 留足余量又不至于长时间空等
+LOGIN_FORM_TIMEOUT_MS = 15_000
+# 点击登录按钮的超时(毫秒): 按钮是 div, 只等 actionability, 不需要 30 秒
+LOGIN_CLICK_TIMEOUT_MS = 8_000
+
+_LOGIN_FORM_PROBE_JS = """() => {
+    const visible = (el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    };
+    const inputs = Array.from(document.querySelectorAll('input'))
+        .filter(visible)
+        .slice(0, 6)
+        .map((el) => [
+            (el.getAttribute('type') || 'text').slice(0, 10),
+            (el.getAttribute('name') || '-').slice(0, 14),
+            (el.getAttribute('placeholder') || '-').slice(0, 16),
+        ]);
+    const buttons = Array.from(document.querySelectorAll(
+        '.btn-block__grandient_login, .wall-sub-btn, button[type=submit], button, .el-button'
+    ))
+        .filter(visible)
+        .slice(0, 4)
+        .map((el) => {
+            const cls = String(el.className || '');
+            const blocked = el.hasAttribute('disabled')
+                || el.getAttribute('aria-disabled') === 'true'
+                || cls.includes('is-disabled');
+            return [(el.innerText || '').trim().slice(0, 10) || '-', blocked ? '禁用' : '可用'];
+        });
+    return {inputs: inputs, buttons: buttons, url: location.href};
+}"""
 
 
 def is_login_page(url: str) -> bool:
@@ -54,15 +94,82 @@ async def wait_for_login_page_settled(page: Page, timeout: float = 5000) -> None
         pass
 
 
-async def accept_login_terms(page: Page) -> None:
-    """新版登录页存在协议复选框时自动勾选。"""
-    checkbox = page.locator("input.el-checkbox__original").first
-    if not await checkbox.count():
-        return
+async def describe_login_form(page: Page) -> str:
+    """采集登录表单现状(可见输入框与提交按钮状态), 用于诊断"找不到登录控件"。"""
+    try:
+        data = await page.evaluate(_LOGIN_FORM_PROBE_JS)
+    except Exception:
+        return "无法读取登录表单结构"
+    if not isinstance(data, dict):
+        return "登录表单结构异常"
+    inputs = [
+        f"{item[0]}:{item[1]}:{item[2]}"
+        for item in (data.get("inputs") or [])
+        if isinstance(item, (list, tuple)) and len(item) >= 3
+    ]
+    buttons = [
+        f"{item[0]}({item[1]})"
+        for item in (data.get("buttons") or [])
+        if isinstance(item, (list, tuple)) and len(item) >= 2
+    ]
+    summary = (
+        f"表单输入框=[{', '.join(inputs) or '无'}] "
+        f"按钮=[{', '.join(buttons) or '无'}]"
+    )
+    return summary[:220]
 
-    if not await checkbox.is_checked():
-        # Element UI / Element Plus 的原始 checkbox 通常被隐藏，不能使用 Playwright check。
+
+async def accept_login_terms(page: Page) -> bool:
+    """勾选登录页协议复选框; 返回是否已勾选(页面没有该复选框时视为 True)。"""
+    try:
+        checkbox = page.locator("input.el-checkbox__original").first
+        if not await checkbox.count():
+            return True
+        if await checkbox.is_checked():
+            return True
+        # Element UI / Element Plus 的原始 checkbox 被隐藏, 不能使用 Playwright check。
         await checkbox.evaluate("element => element.click()")
+        if await checkbox.is_checked():
+            return True
+        # 兜底: 个别版本忽略隐藏 input 的合成点击, 改点可见 label
+        for selector in (
+            "label.el-checkbox__input",
+            ".el-checkbox__inner",
+            "label.el-checkbox",
+        ):
+            label = page.locator(selector).first
+            try:
+                if await label.count() and await label.is_visible():
+                    await label.click(timeout=3000)
+                    break
+            except Exception:
+                continue
+        return bool(await checkbox.is_checked())
+    except Exception:
+        return False
+
+
+async def _open_password_tab(page: Page) -> None:
+    """切到账号密码登录选项卡; 已在目标 tab 时点击失败无影响。"""
+    tab = page.locator(LOGIN_TAB_SELECTOR).first
+    try:
+        if await tab.count() and await tab.is_visible():
+            await tab.click(timeout=5000)
+    except Exception:
+        pass
+
+
+async def _wait_login_field(page: Page, selector: str, label: str):
+    """等待登录表单控件出现; 缺失时抛出带表单现状的 TimeoutError。"""
+    try:
+        return await page.wait_for_selector(
+            selector, state="visible", timeout=LOGIN_FORM_TIMEOUT_MS
+        )
+    except TimeoutError as exc:
+        detail = await describe_login_form(page)
+        raise TimeoutError(
+            f"未找到{label}(选择器: {selector}); 当前{detail}"
+        ) from exc
 
 
 async def perform_password_login(page: Page, username: str, password: str) -> None:
@@ -72,28 +179,27 @@ async def perform_password_login(page: Page, username: str, password: str) -> No
         if not is_login_page(page.url):
             return
         try:
-            tab = page.locator(LOGIN_TAB_SELECTOR).first
-            try:
-                if await tab.count() and await tab.is_visible():
-                    await tab.click(timeout=5000)
-            except Exception:
-                # 已在账号密码 tab 时点击失败无影响, 继续走表单填写
-                pass
+            await _open_password_tab(page)
 
-            username_el = await page.wait_for_selector(
-                LOGIN_USERNAME_SELECTOR, state="visible", timeout=30000
+            username_el = await _wait_login_field(
+                page, LOGIN_USERNAME_SELECTOR, "账号输入框"
             )
-            password_el = await page.wait_for_selector(
-                LOGIN_PASSWORD_SELECTOR, state="visible", timeout=30000
+            password_el = await _wait_login_field(
+                page, LOGIN_PASSWORD_SELECTOR, "密码输入框"
             )
             await username_el.fill(username)
             await password_el.fill(password)
             await accept_login_terms(page)
-            submit = await page.wait_for_selector(
-                LOGIN_SUBMIT_SELECTOR, state="visible", timeout=30000
-            )
+
+            submit = await _wait_login_field(page, LOGIN_SUBMIT_SELECTOR, "登录按钮")
             await page.wait_for_timeout(500)
-            await submit.click()
+            try:
+                await submit.click(timeout=LOGIN_CLICK_TIMEOUT_MS)
+            except PlaywrightError as exc:
+                detail = await describe_login_form(page)
+                raise TimeoutError(
+                    f"点击登录按钮失败({exc}); 当前{detail}"
+                ) from exc
             return
         except PlaywrightError as exc:
             # 页面在填写期间从 passport.zhihuishu.com 跳转到 login.zhihuishu.com 时自动重试一次

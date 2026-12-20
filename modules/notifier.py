@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from abc import ABC, abstractmethod
 from typing import Callable, Dict, Optional
 from urllib.parse import urlparse, urlsplit
@@ -35,6 +36,7 @@ from modules.redaction import (
 
 NOTIFICATION_TIMEOUT = (5, 10)
 _ORIGINAL_REQUESTS_POST = requests.post
+_ORIGINAL_REQUESTS_GET = requests.get
 
 
 class NotificationService(ABC):
@@ -54,6 +56,7 @@ class NotificationService(ABC):
         self._owns_session = False
         self._session_lock = threading.Lock()
         self.last_error = ""
+        self._last_result = None
 
     def close(self) -> None:
         with self._session_lock:
@@ -122,6 +125,7 @@ class NotificationService(ABC):
         if self.disabled:
             return True
         self.last_error = ""
+        self._last_result = None
         text = redact(message)
         for _ in range(max(1, attempts)):
             if self._send(text):
@@ -131,6 +135,7 @@ class NotificationService(ABC):
 
     def _post(self, provider: str, ok: Optional[Callable[[dict], bool]] = None, **kwargs) -> bool:
         """HTTP 通知服务共用的发送路径：POST 后校验状态码与 JSON 响应。"""
+        self._last_result = None
         req_kwargs = dict(kwargs)
         req_kwargs.setdefault("timeout", NOTIFICATION_TIMEOUT)
         if self.proxy and "proxies" not in req_kwargs:
@@ -161,6 +166,7 @@ class NotificationService(ABC):
             self.last_error = f"{provider}通知发送失败: {type(exc).__name__}: {redact(exc)}"
             self._log_error(self.last_error)
             return False
+        self._last_result = result
         if ok is not None and not ok(result):
             self.last_error = f"{provider}通知发送失败: {redact(result)}"
             self._log_error(self.last_error)
@@ -236,6 +242,20 @@ class ServerChan(NotificationService):
 class Qmsg(NotificationService):
     """Qmsg酱通知服务。"""
 
+    _URL_RE = re.compile(r"https?://([^/\s,;]+)(?:[^\s,;]*)?", re.IGNORECASE)
+    _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+    _DOMAIN_RE = re.compile(
+        r"\b([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.(?:com|cn|net|org|io|top|xyz|edu|gov))\b",
+        re.IGNORECASE,
+    )
+    _STAMP_RE = re.compile(r"(?<!\d)(20\d{2})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})(?!\d)")
+    _LONG_DIGITS_RE = re.compile(r"\d{5,}")
+    _STATUS_KEY_RE = re.compile(r"^/(?:v3/)?(?:send|jsend)/([^/]+)$")
+    _MAX_CHARS = 1500
+    _FALLBACK_MESSAGE = (
+        "Autovisor GUI 通知：任务状态更新或异常（原消息包含通道受限字符已省略详情，请登录查看最新日志）。"
+    )
+
     def _init_service(self) -> None:
         if not self._conf or not str(self._conf.get("url") or "").strip():
             self.disabled = True
@@ -245,12 +265,112 @@ class Qmsg(NotificationService):
         self.url = str(self._conf["url"]).strip()
         self._log_info("已初始化Qmsg酱通知服务")
 
-    def _send(self, message: str) -> bool:
+    @classmethod
+    def _sanitize_message(cls, message: str) -> str:
+        """按 Qmsg 官方限制剥离/规避 URL、IPv4 与 5 位以上连续数字串。"""
+        text = str(message or "")
+
+        def _replace_url(match: re.Match) -> str:
+            host = match.group(1).split(":", 1)[0].replace(".", "·")
+            return f"网页({host})"
+
+        text = cls._URL_RE.sub(_replace_url, text)
+        text = cls._IPV4_RE.sub("[IP已省略]", text)
+        text = cls._DOMAIN_RE.sub(lambda m: m.group(1).replace(".", "·"), text)
+        text = cls._STAMP_RE.sub(
+            lambda m: f"{m.group(1)}-{m.group(2)}-{m.group(3)}_{m.group(4)}-{m.group(5)}-{m.group(6)}",
+            text,
+        )
+        text = cls._LONG_DIGITS_RE.sub(
+            lambda m: "-".join(m.group(0)[i : i + 4] for i in range(0, len(m.group(0)), 4)),
+            text,
+        )
+        if len(text) > cls._MAX_CHARS:
+            text = text[: cls._MAX_CHARS - 8] + "...(已截断)"
+        return text
+
+    @staticmethod
+    def _is_ok(result) -> bool:
+        if not isinstance(result, dict):
+            return False
+        if "success" in result:
+            return bool(result.get("success"))
+        if "ok" in result:
+            return bool(result.get("ok"))
+        return result.get("code") in (0, 200, None)
+
+    def _status_url(self) -> Optional[str]:
+        try:
+            parsed = urlparse(self.url)
+        except Exception:
+            return None
+        host = (parsed.hostname or "").lower()
+        if not (host == "qmsg.zendee.cn" or host.endswith(".zendee.cn")):
+            return None
+        match = self._STATUS_KEY_RE.match(parsed.path.rstrip("/"))
+        if not match:
+            return None
+        return f"{parsed.scheme}://{parsed.netloc}/v3/msg/status/{match.group(1)}"
+
+    def _poll_delivery_status(self, msg_id: int) -> Optional[int]:
+        status_url = self._status_url()
+        if not status_url:
+            return None
+        req_kwargs: dict = {"params": {"msgId": msg_id}, "timeout": NOTIFICATION_TIMEOUT}
+        if self.proxy:
+            req_kwargs["proxies"] = build_requests_proxies(self.proxy)
+        session = self._session
+        for _ in range(3):
+            time.sleep(0.8)
+            try:
+                if session is not None and requests.get is _ORIGINAL_REQUESTS_GET:
+                    resp = session.get(status_url, **req_kwargs)
+                else:
+                    resp = requests.get(status_url, **req_kwargs)
+                resp.raise_for_status()
+                payload = resp.json()
+            except Exception:
+                return None
+            if not isinstance(payload, dict):
+                return None
+            status = payload.get("data")
+            if status in (1, 2, -1):
+                return int(status)
+        return 0
+
+    def _post_qmsg(self, msg: str) -> bool:
         return self._post(
             "Qmsg酱",
-            params={"msg": message},
+            ok=self._is_ok,
+            params={"msg": msg},
             headers={"Content-Type": "application/json;charset=utf-8"},
         )
+
+    def _send(self, message: str) -> bool:
+        clean = self._sanitize_message(message)
+        if not self._post_qmsg(clean):
+            return False
+        result = self._last_result
+        msg_id = result.get("data") if isinstance(result, dict) else None
+        if not isinstance(msg_id, int) or isinstance(msg_id, bool):
+            return True
+        delivery = self._poll_delivery_status(msg_id)
+        if delivery == 2:
+            self.last_error = "Qmsg酱消息触发合规拦截(status=2)"
+            self._log_error(f"{self.last_error}，将降级发送简要提醒")
+            time.sleep(2.2)
+            if not self._post_qmsg(self._FALLBACK_MESSAGE):
+                return False
+            fb_result = self._last_result
+            fb_id = fb_result.get("data") if isinstance(fb_result, dict) else None
+            if isinstance(fb_id, int) and not isinstance(fb_id, bool):
+                return self._poll_delivery_status(fb_id) in (None, 0, 1)
+            return True
+        if delivery == -1:
+            self.last_error = "Qmsg酱异步投递失败(status=-1)"
+            self._log_error(self.last_error)
+            return False
+        return True
 
 
 class Bark(NotificationService):
