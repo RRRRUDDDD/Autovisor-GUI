@@ -23,6 +23,10 @@ fn emit_to_app<S: Serialize + Clone>(app: Option<&AppHandle>, event: &str, paylo
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(25);
 const READY_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_STDERR_BYTES: u64 = 2 * 1024 * 1024;
+const STDERR_CAPTURE_MAX_BYTES: usize = 4096;
+const STDERR_EXCERPT_WAIT: Duration = Duration::from_millis(250);
+const STDERR_EXCERPT_MAX_LINES: usize = 4;
+const STDERR_EXCERPT_MAX_CHARS: usize = 320;
 const LOG_LIMIT: usize = 800;
 
 pub(crate) fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -375,10 +379,22 @@ impl BackendManager {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
-        // 后台持续排空 stderr 并追加/轮转落盘到 logs/backend-stderr.log，避免管道满阻塞
+        // 后台持续排空 stderr 并追加/轮转落盘到 logs/backend-stderr.log，避免管道满阻塞；
+        // 同时在内存中保留末尾片段，便于启动失败时直接附带真实报错。
+        let stderr_capture = Arc::new(StderrCapture::new());
         if let Some(err_stream) = stderr {
             let log_path = paths.data_dir.join("logs").join("backend-stderr.log");
-            thread::spawn(move || drain_stderr_with_limit(err_stream, log_path, MAX_STDERR_BYTES));
+            let capture_ref = Arc::clone(&stderr_capture);
+            thread::spawn(move || {
+                drain_stderr_with_limit_and_capture(
+                    err_stream,
+                    log_path,
+                    MAX_STDERR_BYTES,
+                    Some(capture_ref),
+                );
+            });
+        } else {
+            stderr_capture.mark_eof();
         }
 
         // 在独立线程读取单行握手 JSON，主线程带超时等待
@@ -434,8 +450,11 @@ impl BackendManager {
             }
             let remaining = handshake_deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                let msg = "内置学习引擎启动超时，请检查杀毒软件是否拦截。".to_string();
                 self.terminate_for_generation_locked(generation, false);
+                let msg = append_stderr_detail(
+                    "内置学习引擎启动超时，请检查杀毒软件是否拦截。",
+                    stderr_capture.wait_excerpt(STDERR_EXCERPT_WAIT).as_deref(),
+                );
                 self.set_failed_for_generation(Some(generation), &msg, app.as_ref());
                 return Err(msg);
             }
@@ -448,8 +467,12 @@ impl BackendManager {
                         return Err("程序正在退出".to_string());
                     }
                     self.terminate_for_generation_locked(generation, false);
-                    self.set_failed_for_generation(Some(generation), &e, app.as_ref());
-                    return Err(e);
+                    let msg = append_stderr_detail(
+                        &e,
+                        stderr_capture.wait_excerpt(STDERR_EXCERPT_WAIT).as_deref(),
+                    );
+                    self.set_failed_for_generation(Some(generation), &msg, app.as_ref());
+                    return Err(msg);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -457,8 +480,11 @@ impl BackendManager {
                         self.terminate_for_generation_locked(generation, true);
                         return Err("程序正在退出".to_string());
                     }
-                    let msg = "内置学习引擎在完成握手前已退出".to_string();
                     self.terminate_for_generation_locked(generation, false);
+                    let msg = append_stderr_detail(
+                        "内置学习引擎在完成握手前已退出",
+                        stderr_capture.wait_excerpt(STDERR_EXCERPT_WAIT).as_deref(),
+                    );
                     self.set_failed_for_generation(Some(generation), &msg, app.as_ref());
                     return Err(msg);
                 }
@@ -469,14 +495,21 @@ impl BackendManager {
             match serde_json::from_str::<HandshakePayload>(line.trim()) {
                 Ok(h) if h.event == "autovisor-backend-ready" && h.version == 1 && h.port > 0 => h,
                 Ok(_) => {
-                    let msg = "内置学习引擎握手协议不匹配".to_string();
                     self.terminate_for_generation_locked(generation, false);
+                    let msg = append_stderr_detail(
+                        "内置学习引擎握手协议不匹配",
+                        stderr_capture.wait_excerpt(STDERR_EXCERPT_WAIT).as_deref(),
+                    );
                     self.set_failed_for_generation(Some(generation), &msg, app.as_ref());
                     return Err(msg);
                 }
                 Err(e) => {
-                    let msg = format!("解析内置学习引擎握手失败: {e}");
                     self.terminate_for_generation_locked(generation, false);
+                    let base = format!("解析内置学习引擎握手失败: {e}");
+                    let msg = append_stderr_detail(
+                        &base,
+                        stderr_capture.wait_excerpt(STDERR_EXCERPT_WAIT).as_deref(),
+                    );
                     self.set_failed_for_generation(Some(generation), &msg, app.as_ref());
                     return Err(msg);
                 }
@@ -493,8 +526,11 @@ impl BackendManager {
             .unwrap_or(false);
 
         if !health_ok {
-            let msg = "内置学习引擎健康检查失败".to_string();
             self.terminate_for_generation_locked(generation, false);
+            let msg = append_stderr_detail(
+                "内置学习引擎健康检查失败",
+                stderr_capture.wait_excerpt(STDERR_EXCERPT_WAIT).as_deref(),
+            );
             self.set_failed_for_generation(Some(generation), &msg, app.as_ref());
             return Err(msg);
         }
@@ -1298,7 +1334,112 @@ fn open_stderr_append(log_path: &PathBuf) -> Option<(std::fs::File, u64)> {
     Some((file, size))
 }
 
-fn drain_stderr_with_limit<R: Read>(mut reader: R, log_path: PathBuf, max_bytes: u64) {
+struct StderrCaptureState {
+    buf: Vec<u8>,
+    eof: bool,
+}
+
+struct StderrCapture {
+    state: Mutex<StderrCaptureState>,
+    cvar: Condvar,
+}
+
+impl StderrCapture {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(StderrCaptureState {
+                buf: Vec::new(),
+                eof: false,
+            }),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn push(&self, chunk: &[u8]) {
+        if chunk.is_empty() {
+            return;
+        }
+        let mut guard = lock_unpoisoned(&self.state);
+        if chunk.len() >= STDERR_CAPTURE_MAX_BYTES {
+            guard.buf.clear();
+            guard
+                .buf
+                .extend_from_slice(&chunk[chunk.len() - STDERR_CAPTURE_MAX_BYTES..]);
+            return;
+        }
+        guard.buf.extend_from_slice(chunk);
+        if guard.buf.len() > STDERR_CAPTURE_MAX_BYTES {
+            let overflow = guard.buf.len() - STDERR_CAPTURE_MAX_BYTES;
+            guard.buf.drain(0..overflow);
+        }
+    }
+
+    fn mark_eof(&self) {
+        let mut guard = lock_unpoisoned(&self.state);
+        guard.eof = true;
+        self.cvar.notify_all();
+    }
+
+    fn wait_excerpt(&self, timeout: Duration) -> Option<String> {
+        let deadline = Instant::now() + timeout;
+        let mut guard = lock_unpoisoned(&self.state);
+        while !guard.eof {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let (next_guard, _) = self
+                .cvar
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+        }
+        format_stderr_excerpt(&guard.buf)
+    }
+}
+
+fn format_stderr_excerpt(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let non_empty: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if non_empty.is_empty() {
+        return None;
+    }
+    let start = non_empty.len().saturating_sub(STDERR_EXCERPT_MAX_LINES);
+    let joined = non_empty[start..].join(" | ");
+    let char_count = joined.chars().count();
+    if char_count <= STDERR_EXCERPT_MAX_CHARS {
+        return Some(joined);
+    }
+    let skip = char_count - STDERR_EXCERPT_MAX_CHARS;
+    let tail: String = joined.chars().skip(skip).collect();
+    Some(format!("...{tail}"))
+}
+
+fn append_stderr_detail(base: &str, excerpt: Option<&str>) -> String {
+    match excerpt.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(detail) => format!("{base}（{detail}；详见 logs/backend-stderr.log）"),
+        None => base.to_string(),
+    }
+}
+
+#[cfg(test)]
+fn drain_stderr_with_limit<R: Read>(reader: R, log_path: PathBuf, max_bytes: u64) {
+    drain_stderr_with_limit_and_capture(reader, log_path, max_bytes, None);
+}
+
+fn drain_stderr_with_limit_and_capture<R: Read>(
+    mut reader: R,
+    log_path: PathBuf,
+    max_bytes: u64,
+    capture: Option<Arc<StderrCapture>>,
+) {
     if let Some(parent) = log_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -1312,6 +1453,9 @@ fn drain_stderr_with_limit<R: Read>(mut reader: R, log_path: PathBuf, max_bytes:
         match reader.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
+                if let Some(ref cap) = capture {
+                    cap.push(&buf[..n]);
+                }
                 if max_bytes > 0 && written + n as u64 > next_rotate_at {
                     // 释放当前句柄后轮转到 .1 并重新打开
                     drop(file.take());
@@ -1342,6 +1486,9 @@ fn drain_stderr_with_limit<R: Read>(mut reader: R, log_path: PathBuf, max_bytes:
                 }
             }
         }
+    }
+    if let Some(ref cap) = capture {
+        cap.mark_eof();
     }
 }
 
@@ -1378,8 +1525,10 @@ fn now_secs() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_sse_event, drain_stderr_with_limit, generate_token, is_stale_state_snapshot,
-        lock_unpoisoned, BackendManager, LogEntry, RunState,
+        append_stderr_detail, apply_sse_event, drain_stderr_with_limit,
+        drain_stderr_with_limit_and_capture, format_stderr_excerpt, generate_token,
+        is_stale_state_snapshot, lock_unpoisoned, BackendManager, LogEntry, RunState,
+        StderrCapture,
     };
     use std::io::Cursor;
     use std::sync::{Arc, Mutex};
@@ -1475,6 +1624,51 @@ mod tests {
         assert!(old.contains("first-run"));
         let current = std::fs::read_to_string(&log_path).unwrap();
         assert_eq!(current.len(), 50);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stderr_capture_and_excerpt_format_startup_traceback() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("autovisor_stderr_capture_{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("backend-stderr.log");
+        let capture = Arc::new(StderrCapture::new());
+        let sample = concat!(
+            "Traceback (most recent call last):\n",
+            "  File \"backend_server.py\", line 19, in <module>\n",
+            "  File \"greenlet/__init__.py\", line 26, in <module>\n",
+            "ImportError: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found\n",
+            "[PYI-1234:ERROR] Failed to execute script 'backend_server' due to unhandled exception!\n"
+        );
+
+        drain_stderr_with_limit_and_capture(
+            Cursor::new(sample.as_bytes()),
+            log_path.clone(),
+            4096,
+            Some(Arc::clone(&capture)),
+        );
+
+        let excerpt = capture
+            .wait_excerpt(Duration::from_millis(50))
+            .expect("should capture stderr excerpt");
+        assert!(excerpt.contains("GLIBC_2.38"));
+        assert!(excerpt.contains("Failed to execute script 'backend_server'"));
+
+        let msg = append_stderr_detail("内置学习引擎在就绪前意外退出", Some(&excerpt));
+        assert!(msg.starts_with("内置学习引擎在就绪前意外退出（"));
+        assert!(msg.contains("GLIBC_2.38"));
+        assert!(msg.contains("logs/backend-stderr.log"));
+
+        assert_eq!(
+            append_stderr_detail("内置学习引擎在就绪前意外退出", None),
+            "内置学习引擎在就绪前意外退出"
+        );
+        assert!(format_stderr_excerpt(b"   \n\t\n").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
