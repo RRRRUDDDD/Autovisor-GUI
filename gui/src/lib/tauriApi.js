@@ -280,7 +280,7 @@ async function call(cmd, args = {}) {
         ...mockState.runState,
         status: 'running',
         mode: 'study',
-        reviewMode: Boolean(mockState.config.quizOnlyMode) ? false : Boolean(mockState.config.reviewMode),
+        reviewMode: mockState.config.quizOnlyMode ? false : Boolean(mockState.config.reviewMode),
         quizOnlyMode: Boolean(mockState.config.quizOnlyMode),
         shutdownOnComplete: Boolean(mockState.config.shutdownOnComplete),
         shutdown: null,
