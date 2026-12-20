@@ -305,8 +305,8 @@ def _build_course_from_dict(
         return None
 
     url = ""
-    for field in _URL_FIELDS:
-        candidate = obj.get(field)
+    for url_field in _URL_FIELDS:
+        candidate = obj.get(url_field)
         if isinstance(candidate, str):
             norm = normalize_course_url(candidate)
             if classify_course_url(norm):
@@ -682,7 +682,7 @@ def append_courses_to_config(config_path: str, courses: list[FetchedCourse]) -> 
     used_encoding = "utf-8"
     for encoding in ("utf-8-sig", "gbk"):
         try:
-            with open(config_path, "r", encoding=encoding) as file:
+            with open(config_path, encoding=encoding) as file:
                 raw = file.read()
             used_encoding = "utf-8" if encoding == "utf-8-sig" else encoding
             break
@@ -763,7 +763,7 @@ def _load_script(filename: str) -> str:
     from modules.utils import get_resource_path
 
     path = get_resource_path("resources", "scripts", filename)
-    with open(path, "r", encoding="utf-8") as file:
+    with open(path, encoding="utf-8") as file:
         return file.read()
 
 

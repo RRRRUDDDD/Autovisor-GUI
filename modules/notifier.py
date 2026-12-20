@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
 import configparser
 import os
 import re
@@ -20,18 +19,18 @@ import sys
 import threading
 import time
 from abc import ABC, abstractmethod
-from typing import Callable, Dict, Optional
-from urllib.parse import urlparse, urlsplit
+from collections.abc import Callable
+from urllib.parse import urlparse
 from xml.sax.saxutils import escape
 
 import requests
 
 from modules.http_utils import build_requests_proxies
 from modules.redaction import (
-    mask_secret,
+    mask_secret,  # noqa: F401
     redact_notification as redact,
     register_config,
-    register_secret,
+    register_secret,  # noqa: F401
 )
 
 NOTIFICATION_TIMEOUT = (5, 10)
@@ -48,7 +47,7 @@ class NotificationService(ABC):
         self.name = self.__class__.__name__
         self.url = ""
         self.tg_chat_id = ""
-        self._conf: Optional[Dict[str, str]] = None
+        self._conf: dict[str, str] | None = None
         self.disabled = False
         self.proxy = str(proxy or "").strip()
         self._logger = logger
@@ -69,7 +68,7 @@ class NotificationService(ABC):
                 self._session = None
                 self._owns_session = False
 
-    def __enter__(self) -> "NotificationService":
+    def __enter__(self) -> NotificationService:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
@@ -83,12 +82,12 @@ class NotificationService(ABC):
         if self._logger is not None:
             self._logger.warn(redact(message), shift=True)
 
-    def config_set(self, config: Dict[str, str]) -> None:
+    def config_set(self, config: dict[str, str]) -> None:
         """设置通知服务的配置。"""
         register_config(config)
         self._conf = dict(config)
 
-    def _load_config_from_file(self) -> Optional[Dict[str, str]]:
+    def _load_config_from_file(self) -> dict[str, str] | None:
         """从配置文件中加载通知服务的配置。"""
         try:
             config = configparser.ConfigParser()
@@ -134,11 +133,11 @@ class NotificationService(ABC):
     def _post_with_result(
         self,
         provider: str,
-        ok: Optional[Callable[[dict], bool]] = None,
+        ok: Callable[[dict], bool] | None = None,
         *,
         log_success: bool = True,
         **kwargs,
-    ) -> tuple[bool, Optional[dict]]:
+    ) -> tuple[bool, dict | None]:
         """HTTP 通知服务共用的发送路径：POST 后校验状态码与 JSON 响应，返回 (是否成功, 响应对象)。"""
         req_kwargs = dict(kwargs)
         req_kwargs.setdefault("timeout", NOTIFICATION_TIMEOUT)
@@ -178,7 +177,7 @@ class NotificationService(ABC):
             self._log_info(f"{provider}通知发送成功")
         return True, result
 
-    def _post(self, provider: str, ok: Optional[Callable[[dict], bool]] = None, **kwargs) -> bool:
+    def _post(self, provider: str, ok: Callable[[dict], bool] | None = None, **kwargs) -> bool:
         """HTTP 通知服务共用的发送路径：POST 后校验状态码与 JSON 响应。"""
         succeeded, _ = self._post_with_result(provider, ok=ok, **kwargs)
         return succeeded
@@ -311,7 +310,7 @@ class Qmsg(NotificationService):
             return bool(result.get("ok"))
         return result.get("code") in (0, 200, None)
 
-    def _status_url(self) -> Optional[str]:
+    def _status_url(self) -> str | None:
         try:
             parsed = urlparse(self.url)
         except Exception:
@@ -324,7 +323,7 @@ class Qmsg(NotificationService):
             return None
         return f"{parsed.scheme}://{parsed.netloc}/v3/msg/status/{match.group(1)}"
 
-    def _poll_delivery_status(self, msg_id: int) -> Optional[int]:
+    def _poll_delivery_status(self, msg_id: int) -> int | None:
         status_url = self._status_url()
         if not status_url:
             return None
@@ -356,7 +355,7 @@ class Qmsg(NotificationService):
                 return int(status)
         return 0
 
-    def _post_qmsg(self, msg: str, *, log_success: bool = False) -> tuple[bool, Optional[dict]]:
+    def _post_qmsg(self, msg: str, *, log_success: bool = False) -> tuple[bool, dict | None]:
         return self._post_with_result(
             "Qmsg酱",
             ok=self._is_ok,
@@ -366,7 +365,7 @@ class Qmsg(NotificationService):
         )
 
     @staticmethod
-    def _extract_msg_id(result: Optional[dict]) -> Optional[int]:
+    def _extract_msg_id(result: dict | None) -> int | None:
         if not isinstance(result, dict):
             return None
         msg_id = result.get("data")
@@ -557,11 +556,11 @@ class Windows(NotificationService):
 
 
 # provider 白名单：get_notification_from_config 只接受这些类名，避免 globals() 查找误实例化无关对象。
-PROVIDER_REGISTRY: Dict[str, type[NotificationService]] = {
+PROVIDER_REGISTRY: dict[str, type[NotificationService]] = {
     provider.__name__: provider for provider in (ServerChan, Qmsg, Bark, Telegram, Windows)
 }
 
-PROVIDER_LABELS: Dict[str, str] = {
+PROVIDER_LABELS: dict[str, str] = {
     "Windows": "Windows 系统通知",
     "ServerChan": "Server酱",
     "Qmsg": "Qmsg酱",
@@ -610,7 +609,7 @@ class Notifier:
         self.notify_on_error = bool(notify_on_error)
         self.logger = logger
         self._session = session
-        self._service: Optional[NotificationService] = None
+        self._service: NotificationService | None = None
         self._service_lock = threading.Lock()
 
         register_config(
@@ -622,7 +621,7 @@ class Notifier:
         )
 
     @classmethod
-    def from_config(cls, config, logger=None) -> "Notifier":
+    def from_config(cls, config, logger=None) -> Notifier:
         return cls(
             provider=getattr(config, "notification_provider", ""),
             url=getattr(config, "notification_url", ""),
@@ -726,7 +725,7 @@ class Notifier:
                     pass
             self._service = None
 
-    def __enter__(self) -> "Notifier":
+    def __enter__(self) -> Notifier:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from typing import Callable
+from collections.abc import Callable
 
 # 结构化事件常量
 EVT_CURRENT_COURSE = "当前课程"

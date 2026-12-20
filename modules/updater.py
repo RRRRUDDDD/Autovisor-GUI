@@ -442,7 +442,8 @@ def fetch_latest_release(timeout=REQUEST_TIMEOUT, session=None, proxy=""):
                     else ""
                 )
                 raise _RateLimitFallbackError(
-                    f"GitHub API 请求受限{hint}，且备用通道访问失败（HTTP {web_status or '错误'}），请稍后再试或检查代理设置"
+                    f"GitHub API 请求受限{hint}，且备用通道访问失败"
+                    f"（HTTP {web_status or '错误'}），请稍后再试或检查代理设置"
                 ) from web_http_exc
             except Exception as web_exc:
                 hint = (

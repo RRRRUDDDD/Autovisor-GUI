@@ -358,7 +358,7 @@ class FusionAdapter:
                 opt_text = ""
             if handled:
                 logger.info(
-                    f"课中练习面板已作答并提交"
+                    "课中练习面板已作答并提交"
                     + (f": 选择「{opt_text}」" if opt_text else ".")
                 )
                 logger.event(

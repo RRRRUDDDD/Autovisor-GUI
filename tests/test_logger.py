@@ -131,7 +131,7 @@ class LogRecordTests(LogFileTestCase):
             r"\[ERROR\] \[[\w.]*test_logger\.[\w_]+:\d+\] e$",
             r"\[EVENT\] \[[\w.]*test_logger\.[\w_]+:\d+\] ev \| 键=值$",
         ]
-        for line, expected in zip(self.lines(), prefixes):
+        for line, expected in zip(self.lines(), prefixes, strict=True):
             self.assertRegex(line, expected)
 
     def test_source_location_skips_logger_internals(self):

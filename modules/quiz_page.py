@@ -7,9 +7,7 @@
 2. auto_submit=true 时: 交卷前刷新页面、回到第一题, 整卷复核一遍后再提交。
 """
 import asyncio
-import difflib
 import hashlib
-import re
 import time
 
 from modules import homework, llm
@@ -56,7 +54,9 @@ JS_COLLECT = r"""
     text = text.trim().replace(/\s+/g, " ").slice(0, 300);
     let key = el.name;
     if (!key) {
-      const ctx = el.closest("form,fieldset,.el-radio-group,.el-checkbox-group,[class*=question],[class*=topic]") || document.body;
+      const ctx = el.closest(
+        "form,fieldset,.el-radio-group,.el-checkbox-group,[class*=question],[class*=topic]"
+      ) || document.body;
       if (!ctx.__qhKey) ctx.__qhKey = "__ctx_" + (++seq);
       key = ctx.__qhKey;
     }
@@ -111,7 +111,10 @@ JS_CHECK_ANSWERED = r"""
 
 JS_TEXTBOXES = r"""
 (includeFilled) => [...document.querySelectorAll("textarea, input[type=text]")]
-  .filter(el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (includeFilled || !el.value.trim()); })
+  .filter(el => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && (includeFilled || !el.value.trim());
+  })
   .map((el, i) => ({ i }))
 """
 
@@ -119,7 +122,10 @@ JS_FILL = r"""
 (args) => {
   const i = args[0], value = args[1], includeFilled = Boolean(args[2]);
   const els = [...document.querySelectorAll("textarea, input[type=text]")]
-    .filter(el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (includeFilled || !el.value.trim()); });
+    .filter(el => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && (includeFilled || !el.value.trim());
+    });
   const el = els[i];
   if (!el) return false;
   el.focus(); el.value = value;
@@ -210,7 +216,8 @@ def match_group(question: dict, groups: list):
 async def _click(page, key: str, idx: int, want_checked: bool = True) -> bool:
     try:
         return bool(await page.evaluate(JS_CLICK, [key, idx, want_checked]))
-    except Exception:
+    except Exception as exc:
+        logger.debug(f"测验原生选项点击失败 (key={key}, idx={idx}): {exc}")
         return False
 
 
@@ -221,7 +228,8 @@ async def _click_by_text(page, option_text: str, force: bool = False) -> str:
         return "notfound"
     try:
         code = await page.evaluate(JS_OPTION_CLICK, [option_text, force])
-    except Exception:
+    except Exception as exc:
+        logger.debug(f"测验文本匹配选项失败: {exc}")
         return "notfound"
     return {0: "notfound", 1: "already", 2: "clicked"}.get(code, "notfound")
 
@@ -237,15 +245,15 @@ async def _click_next(page) -> bool:
     try:
         if await page.evaluate(JS_FIND_BUTTON, list(_NEXT_TEXTS)):
             return True
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(f"主文档查找下一题按钮失败: {exc}")
     try:
         loc = page.get_by_text("下一题", exact=True)
         if await loc.count():
             await loc.first.click(timeout=3000)
             return True
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(f"Playwright 文本定位下一题按钮失败: {exc}")
     for frame in page.frames:
         if frame == page.main_frame:
             continue
@@ -253,7 +261,8 @@ async def _click_next(page) -> bool:
             if await frame.evaluate(JS_FIND_BUTTON, list(_NEXT_TEXTS)):
                 logger.debug("下一题按钮在 iframe 中, 已点击.")
                 return True
-        except Exception:
+        except Exception as exc:
+            logger.debug(f"iframe 查找下一题按钮失败: {exc}")
             continue
     try:
         btn_texts = await page.evaluate(
@@ -262,8 +271,8 @@ async def _click_next(page) -> bool:
             ".map(b => (b.innerText || '').trim()).filter(Boolean)"
         )
         logger.info(f"未找到下一题按钮, 当前页面可见按钮: {btn_texts}")
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(f"收集当前页面可见按钮文本失败: {exc}")
     return False
 
 
@@ -273,7 +282,8 @@ async def _click_confirm(page) -> bool:
         return bool(
             await page.evaluate(JS_FIND_BUTTON, ["确认答案", "确认作答", "确定答案", "确定"])
         )
-    except Exception:
+    except Exception as exc:
+        logger.debug(f"查找确认答案按钮失败: {exc}")
         return False
 
 
@@ -306,7 +316,8 @@ async def _fill_blank(page, q: dict, *, force_redo: bool = False, blank_idx: int
             return False
         target_box = boxes[blank_idx] if force_redo and blank_idx < len(boxes) else boxes[0]
         return bool(await page.evaluate(JS_FILL, [target_box["i"], str(text), bool(force_redo)]))
-    except Exception:
+    except Exception as exc:
+        logger.debug(f"测验填空输入失败: {exc}")
         return False
 
 
@@ -469,8 +480,8 @@ async def _answer_questions_once(
                     ]
                     if wrong:
                         logger.warn(f"  [{pass_name}] 题{num} 检测到疑似错选: {wrong[:3]}")
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug(f"检测自定义 UI 已选状态失败: {exc}")
             else:
                 fail += 1
                 logger.warn(f"  [{pass_name}] 题{num} 未能匹配选项控件 (期望答案: {ans_display})")
@@ -515,7 +526,8 @@ async def make_zhidao_answerer(page, config=None):
     try:
         cookies = await page.context.cookies()
         user_agent = await page.evaluate("navigator.userAgent")
-    except Exception:
+    except Exception as exc:
+        logger.debug(f"获取智慧树 AI 答题会话 Cookie/UA 失败: {exc}")
         return None
     from modules.exam_ctx import ZhidaoAnswerer, build_session
 
@@ -602,8 +614,8 @@ async def _extract_quiz_text_with_scope(page) -> tuple[str, bool]:
             return scoped[:24000], True
     except TargetClosedError:
         raise
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(f"提取测验主容器文本失败，将回退 body: {exc}")
     return (await page.inner_text("body"))[:60000], False
 
 
@@ -648,7 +660,8 @@ async def _answer_all_pages(
                     full_text = (await page.inner_text("body"))[:60000]
                 except TargetClosedError:
                     raise
-                except Exception:
+                except Exception as exc:
+                    logger.debug(f"[{pass_name}] 回退读取页面 body 文本失败: {exc}")
                     full_text = ""
                 if full_text and _page_text_signature(full_text) != text_sig:
                     text = full_text
@@ -781,8 +794,8 @@ async def auto_answer_new_page(page, config=None):
             return
         try:
             await page.wait_for_load_state("domcontentloaded", timeout=20000)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(f"等待新开测验页 DOM 加载超时或异常: {exc}")
         await page.wait_for_timeout(4000)  # 等 SPA 渲染
         text = await _extract_quiz_text(page)
         if len(text.strip()) < 30:
@@ -840,5 +853,5 @@ async def auto_answer_new_page(page, config=None):
         if callable(close_fn):
             try:
                 close_fn()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"关闭智慧树 AI 答题会话失败: {exc}")

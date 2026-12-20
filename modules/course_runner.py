@@ -7,6 +7,7 @@ from playwright.async_api import Page, TimeoutError
 
 from modules.ai_study_adapter import dismiss_ai_study_popups, run_ai_study_lesson
 from modules.course_playback import elapsed_minutes, learn_lesson, review_lesson
+from modules.fusion_adapter import FusionAdapter
 from modules.lesson_navigation import (
     CatalogSelectors,
     batch_catalog_status,
@@ -22,6 +23,7 @@ from modules.lesson_navigation import (
 from modules.popups import dismiss_course_popups
 from modules.tasks import has_visible_verification, wait_until_verification_hidden
 from modules.utils import get_filtered_class, get_lesson_name, get_video_attr
+from modules.video_state import COURSE_VIDEO_SELECTOR, has_valid_duration
 
 _ORIG_LESSON_KEY = lesson_key
 _ORIG_LESSON_PROGRESS = lesson_progress
@@ -61,8 +63,7 @@ async def _read_catalog_keys_and_pending(
         elif keys[index] not in reviewed:
             pending.append(index)
     return keys, pending
-from modules.video_state import COURSE_VIDEO_SELECTOR, has_valid_duration
-from modules.fusion_adapter import FusionAdapter
+
 
 # 课时点击需要显式限时；弹窗未关、被遮挡时应转入等待恢复，而不是长时间卡住。
 LESSON_CLICK_TIMEOUT_MS = 10_000

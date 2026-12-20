@@ -77,22 +77,30 @@ class _FakeWin32Backend:
         self,
         *,
         hwnd=1001,
-        rect=WindowRect(100, 80, 1380, 800),
+        rect=None,
         maximized=False,
         minimized=False,
         visible=True,
-        virtual_screen=WindowRect(-1920, 0, 1920, 1080),
-        primary_screen=WindowRect(0, 0, 1920, 1080),
+        virtual_screen=None,
+        primary_screen=None,
         extra_windows=None,
     ):
         self.hwnd = hwnd
         self.valid_hwnds = {hwnd}
-        self.rect = rect
+        self.rect = rect if rect is not None else WindowRect(100, 80, 1380, 800)
         self.maximized = maximized
         self.minimized = minimized
         self.visible = visible
-        self.virtual_screen = virtual_screen
-        self.primary_screen = primary_screen
+        self.virtual_screen = (
+            virtual_screen
+            if virtual_screen is not None
+            else WindowRect(-1920, 0, 1920, 1080)
+        )
+        self.primary_screen = (
+            primary_screen
+            if primary_screen is not None
+            else WindowRect(0, 0, 1920, 1080)
+        )
         self.window_title = ""
         self.extra_windows = list(extra_windows or [])
         self.show_calls = []

@@ -11,7 +11,6 @@ from modules.html_utils import extract_plain_text
 from modules.logger import Logger
 from modules.question_bank import (
     DEFAULT_QUESTION_BANK_MODE,
-    QUESTION_BANK_MODES,
     QuestionBankClient,
     QuestionBankResult,
     normalize_question_bank_mode,

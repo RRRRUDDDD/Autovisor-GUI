@@ -385,7 +385,11 @@ class HikeHomeworkFlowTests(unittest.IsolatedAsyncioTestCase):
             patch.object(hike_homework, "_wait_question", new=AsyncMock(return_value=q1)),
             patch.object(hike_homework, "_visible_question", new=AsyncMock(return_value=q1)),
             patch.object(hike_homework, "_visible_options", new=AsyncMock(return_value=[opt0, opt1])),
-            patch.object(hike_homework, "_answer_card_info", new=AsyncMock(return_value=[{"idx": 0, "qid": "2001", "active": True}])),
+            patch.object(
+                hike_homework,
+                "_answer_card_info",
+                new=AsyncMock(return_value=[{"idx": 0, "qid": "2001", "active": True}]),
+            ),
             patch.object(hike_homework, "_goto_next", new=AsyncMock(return_value=(False, False))),
             patch.object(hike_homework, "_save_or_submit", new=AsyncMock(return_value=True)) as save_submit,
         ):

@@ -22,12 +22,15 @@ from playwright.async_api import Page
 
 from modules.answer_parser import parse_reference_answer_text as parse_answer_text
 from modules.exam_api import is_free_exam, normalize_free_exam
+from modules.logger import Logger
 from modules.text_utils import (
     brief as _text_brief,
     cache_key,
     normalize_text,
     parse_percent as _parse_percent_shared,
 )
+
+_mod_logger = Logger()
 
 QUESTION_ITEM = ".question-item"
 MASTERY_PERCENT = ".simplified-mastery__percent"
@@ -162,7 +165,8 @@ class AnswerCache:
 async def read_mastery(page: Page) -> int | None:
     try:
         text = await page.locator(MASTERY_PERCENT).first.text_content(timeout=8000)
-    except Exception:
+    except Exception as exc:
+        _mod_logger.debug(f"读取掌握度百分比失败: {exc}")
         return None
     return parse_percent(text)
 
@@ -271,7 +275,8 @@ async def fill_blanks(page: Page, question: dict, answer: dict | None) -> list[s
             await page.keyboard.press("Tab")
             await page.wait_for_timeout(400)
             filled.append(value)
-        except Exception:
+        except Exception as exc:
+            _mod_logger.debug(f"掌握度填空第 {index + 1} 空输入失败: {exc}")
             filled.append("")
     # 最后一个空往往不会触发保存, 再补一次输入并切走焦点(单个空也要补)
     if len(values) >= count and count >= 1:
@@ -311,7 +316,8 @@ async def fill_blanks(page: Page, question: dict, answer: dict | None) -> list[s
                 + '.questionContent ul.fillAnswer input')]
                 .map((el) => el.value)"""
         )
-    except Exception:
+    except Exception as exc:
+        _mod_logger.debug(f"读取掌握度填空实际输入值失败: {exc}")
         actual = []
     return [value for value in filled if value], actual
 
@@ -390,7 +396,8 @@ async def go_to_first_question(page: Page) -> None:
             return
         try:
             await previous.first.click(timeout=5000)
-        except Exception:
+        except Exception as exc:
+            _mod_logger.debug(f"返回上一题失败: {exc}")
             return
         await page.wait_for_timeout(700)
 
@@ -542,7 +549,8 @@ async def _visible_dialog_text(page: Page) -> str:
                 return dlg ? (dlg.innerText || '') : '';
             }"""
         )
-    except Exception:
+    except Exception as exc:
+        _mod_logger.debug(f"读取掌握度弹窗文本失败: {exc}")
         return ""
 
 
@@ -552,7 +560,8 @@ async def _click_text(page: Page, text: str, timeout: int = 3000) -> bool:
         try:
             await button.last.click(timeout=timeout)
             return True
-        except Exception:
+        except Exception as exc:
+            _mod_logger.debug(f"点击按钮「{text}」失败: {exc}")
             return False
     return False
 
@@ -605,7 +614,8 @@ async def submit_exam(page: Page, logger, cache=None) -> bool:
                     logger.info("已确认提交弹窗")
                     confirmed = True
                     break
-                except Exception:
+                except Exception as exc:
+                    logger.debug(f"点击交卷确认弹窗选择器 ({selector}) 失败: {exc}")
                     continue
         if not confirmed and dialog:
             for text in ("确定", "确认", "交卷", "提交试卷"):
@@ -672,8 +682,8 @@ async def open_practice(page: Page, learn_url: str, logger) -> dict:
     # 掌握度卡片先渲染 0%, 数据回填后才变成真实值, 等接口静默再读
     try:
         await page.wait_for_load_state("networkidle", timeout=20_000)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(f"掌握度练习页等待 networkidle 超时: {exc}")
     await page.wait_for_timeout(1500)
     mastery_before = await read_mastery(page)
     logger.info(f"当前掌握度: {mastery_before}%")
@@ -770,7 +780,8 @@ async def run_mastery(
             return
         try:
             text = await response.text()
-        except Exception:
+        except Exception as exc:
+            logger.debug(f"读取掌握度接口响应文本失败: {exc}")
             return
         limit = 200_000 if "questions-paper" in url else 4_000
         captured.append({"url": url.split("zhihuishu.com")[-1], "body": text[:limit]})
@@ -855,8 +866,8 @@ async def run_mastery(
             await page.wait_for_selector(MASTERY_ACTION, timeout=30_000)
             try:
                 await page.wait_for_load_state("networkidle", timeout=15_000)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"交卷后等待学习页 networkidle 超时: {exc}")
             await page.wait_for_timeout(1500)
             mastery = await read_mastery(page)
             history.append(
@@ -891,8 +902,8 @@ async def run_mastery(
     finally:
         try:
             page.remove_listener("response", handler)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(f"卸载掌握度响应监听失败: {exc}")
         if pending_tasks:
             for task in list(pending_tasks):
                 if not task.done():
@@ -955,7 +966,8 @@ async def enumerate_nodes(page: Page, course_url: str, timeout_ms: int = 40_000)
             return
         try:
             text = await response.text()
-        except Exception:
+        except Exception as exc:
+            _mod_logger.debug(f"读取知识点枚举接口响应失败: {exc}")
             return
         collected[url] = text
 
@@ -978,8 +990,8 @@ async def enumerate_nodes(page: Page, course_url: str, timeout_ms: int = 40_000)
     finally:
         try:
             page.remove_listener("response", handler)
-        except Exception:
-            pass
+        except Exception as exc:
+            _mod_logger.debug(f"卸载知识点枚举响应监听失败: {exc}")
 
     nodes: list[dict] = []
     for text in collected.values():
@@ -1028,8 +1040,8 @@ async def read_node_mastery(page: Page, learn_url: str) -> int | None:
     await page.wait_for_selector(MASTERY_ACTION, timeout=30_000)
     try:
         await page.wait_for_load_state("networkidle", timeout=15_000)
-    except Exception:
-        pass
+    except Exception as exc:
+        _mod_logger.debug(f"只读掌握度等待 networkidle 超时: {exc}")
     await page.wait_for_timeout(1200)
     return await read_mastery(page)
 

@@ -1,7 +1,6 @@
 import asyncio
 import configparser
 import os
-import sys
 import unittest
 from unittest.mock import Mock, patch
 

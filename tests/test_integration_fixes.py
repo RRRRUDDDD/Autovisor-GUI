@@ -1,11 +1,9 @@
 import asyncio
 import http.client
 import json
-import os
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +18,6 @@ from modules import (
     configs,
     login,
     notifier,
-    progress,
     slider,
     utils,
     window_control,
@@ -126,7 +123,8 @@ class QmsgNotifierFixesTests(unittest.TestCase):
             sent_msgs.append(kwargs["params"]["msg"])
             resp = mock.Mock()
             resp.raise_for_status = lambda: None
-            resp.json = lambda msg_id=next(ids): {"success": True, "data": msg_id}
+            current_id = next(ids)
+            resp.json = lambda msg_id=current_id: {"success": True, "data": msg_id}
             return resp
 
         poll_results = {10: 2, 20: -1, 30: 1}
@@ -506,7 +504,11 @@ class WindowApiAndHotkeyTests(unittest.IsolatedAsyncioTestCase):
                 self.UnregisterHotKey = mock.Mock(return_value=1)
                 self.PeekMessageW = mock.Mock(side_effect=lambda *a: events.append("peek") or 0)
                 self.PostThreadMessageW = mock.Mock(
-                    side_effect=lambda tid, msg, w, l: (events.append("post"), quit_ev.set(), 1)[2]
+                    side_effect=lambda tid, msg, wparam, lparam: (
+                        events.append("post"),
+                        quit_ev.set(),
+                        1,
+                    )[2]
                 )
 
                 def _get_msg(*_a):
@@ -773,7 +775,7 @@ class PlaywrightKeeperAndExamCookieSyncTests(unittest.IsolatedAsyncioTestCase):
         )
 
         async def _fake_main(cfg):
-            setattr(cfg, "_critical_failure", True)
+            cfg._critical_failure = True
             return True
 
         schedule_mock = mock.Mock()

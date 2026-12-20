@@ -22,7 +22,7 @@ config.macos.ini
 config.linux.ini
 .autovisor/
 userdata/
-captcha/
+/captcha/
 logs/
 ./preview/*
 *.egg-info/

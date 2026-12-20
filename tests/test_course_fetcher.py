@@ -117,7 +117,7 @@ class CourseFetcherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             json_path = os.path.join(tmp, "data", "courses.json")
             save_fetched_courses(courses, json_path)
-            with open(json_path, "r", encoding="utf-8") as f:
+            with open(json_path, encoding="utf-8") as f:
                 saved = json.load(f)
             self.assertEqual(len(saved), 2)
 
@@ -130,7 +130,7 @@ class CourseFetcherTests(unittest.TestCase):
                 )
             added = append_courses_to_config(ini_path, courses)
             self.assertEqual(added, 1)
-            with open(ini_path, "r", encoding="utf-8") as f:
+            with open(ini_path, encoding="utf-8") as f:
                 content = f.read()
             self.assertIn("URL2 = https://wisdom-mooc.zhihuishu.com/play/bbb", content)
             # Re-running does not duplicate
@@ -269,7 +269,16 @@ class CourseFetcherTests(unittest.TestCase):
 
             def get(self, url, params=None, timeout=None, allow_redirects=True):
                 if url.startswith(LOGIN_USER_INFO_URL):
-                    return _FakeResp({"code": 200, "result": {"uuid": "u-100", "realName": "李明", "schoolName": "示范大学"}})
+                    return _FakeResp(
+                        {
+                            "code": 200,
+                            "result": {
+                                "uuid": "u-100",
+                                "realName": "李明",
+                                "schoolName": "示范大学",
+                            },
+                        }
+                    )
                 if url == HIKE_COURSE_LIST_URL:
                     self.hike_params = params
                     return _FakeResp(
@@ -923,7 +932,7 @@ class CourseFetcherTests(unittest.TestCase):
                 )
             added = append_courses_to_config(ini_path, courses)
             self.assertEqual(added, 1)
-            with open(ini_path, "r", encoding="utf-8") as f:
+            with open(ini_path, encoding="utf-8") as f:
                 content = f.read()
             self.assertIn("URL2 = https://wisdom-mooc.zhihuishu.com/play/new1", content)
             self.assertNotIn("URL3 =", content)
@@ -991,9 +1000,19 @@ class CourseFetcherTests(unittest.TestCase):
 
         merged = dedupe_courses(
             [
-                FetchedCourse(title="2026秋大学物理B-2_802", url=wenda_url, course_type="翻转 / 智慧课", teacher="郭娟"),
+                FetchedCourse(
+                    title="2026秋大学物理B-2_802",
+                    url=wenda_url,
+                    course_type="翻转 / 智慧课",
+                    teacher="郭娟",
+                ),
                 FetchedCourse(title="翻转 / 智慧课", url=bare_hike, course_type="翻转 / 智慧课"),
-                FetchedCourse(title="2026秋大学物理B-2_802", url=full_hike, course_type="翻转 / 智慧课", progress="20%"),
+                FetchedCourse(
+                    title="2026秋大学物理B-2_802",
+                    url=full_hike,
+                    course_type="翻转 / 智慧课",
+                    progress="20%",
+                ),
             ]
         )
         self.assertEqual(len(merged), 1)

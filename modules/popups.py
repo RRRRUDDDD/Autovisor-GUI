@@ -41,7 +41,7 @@ _BACKGROUND_FALLBACK_EVERY_N_TICKS = 3
 @lru_cache(maxsize=1)
 def _load_dismiss_popup_script() -> str:
     path = get_resource_path("resources", "scripts", "dismiss_popups.js")
-    with open(path, "r", encoding="utf-8") as file:
+    with open(path, encoding="utf-8") as file:
         return file.read()
 
 

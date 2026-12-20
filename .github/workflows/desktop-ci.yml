@@ -34,6 +34,9 @@ jobs:
       - name: Install Python dependencies
         run: uv sync
 
+      - name: Lint Python (ruff)
+        run: uv run --no-sync ruff check .
+
       - name: Verify captcha & backend dependencies
         run: |
           uv run --no-sync python -c "import cv2, numpy; print(cv2.__version__, numpy.__version__)"

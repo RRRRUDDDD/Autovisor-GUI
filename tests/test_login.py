@@ -317,7 +317,11 @@ class AuthFlowTimeoutAndDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(auth_flow, "_get_logger", return_value=fake_log),
                 mock.patch.object(auth_flow, "perform_password_login", new=mock.AsyncMock()),
                 mock.patch.object(auth_flow, "wait_for_login_complete", side_effect=PlaywrightTimeoutError("timeout")),
-                mock.patch.object(auth_flow, "describe_login_error", new=mock.AsyncMock(return_value="请先完成短信验证")),
+                mock.patch.object(
+                    auth_flow,
+                    "describe_login_error",
+                    new=mock.AsyncMock(return_value="请先完成短信验证"),
+                ),
                 mock.patch("modules.slider.describe_unsupported_mode", new=mock.AsyncMock(return_value="短信验证")),
             ):
                 with self.assertRaises(PlaywrightTimeoutError) as ctx_err:

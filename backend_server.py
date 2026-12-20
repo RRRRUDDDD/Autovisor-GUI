@@ -128,7 +128,7 @@ def main(argv=None) -> int:
         try:
             auth_payload = json.loads(raw_auth.decode("utf-8"))
         except Exception as exc:
-            raise SystemExit(f"安全限制：stdin 认证握手 JSON 无效: {exc}")
+            raise SystemExit(f"安全限制：stdin 认证握手 JSON 无效: {exc}") from exc
         if not isinstance(auth_payload, dict) or not str(auth_payload.get("authToken") or "").strip():
             raise SystemExit("安全限制：stdin 认证握手缺少非空 authToken")
         token = str(auth_payload["authToken"]).strip()

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import concurrent.futures
+import logging
 import os
 import queue
 import sys
@@ -20,6 +22,7 @@ from modules.shutdown import SHUTDOWN_OUTCOMES, ShutdownManager
 
 LOG_LIMIT = 800
 SSE_COALESCE_SECS = 0.15
+_LOG = logging.getLogger(__name__)
 
 
 def _now_secs() -> float:
@@ -40,7 +43,8 @@ def _load_captcha_modules():
         import numpy
         import cv2  # noqa: F401
         return [numpy, cv2]
-    except Exception:
+    except Exception as exc:
+        _LOG.debug("加载验证码识别依赖失败: %s", exc)
         return None
 
 
@@ -116,8 +120,8 @@ async def _solve_captcha_via_cdp(
         finally:
             try:
                 await asyncio.wait_for(browser.close(), timeout=3.0)
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("关闭 CDP 浏览器连接失败: %s", exc)
 
 
 class TaskManager:
@@ -415,8 +419,8 @@ class TaskManager:
             if prev_scheduled:
                 try:
                     self._shutdown_manager.cancel()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _LOG.debug("取消上一轮系统关机倒计时失败: %s", exc)
             with self._lock:
                 if self._closed:
                     raise RuntimeError("内置服务正在关闭")
@@ -504,16 +508,18 @@ class TaskManager:
         if task is not None and not task.done():
             try:
                 self._loop.call_soon_threadsafe(task.cancel)
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("向事件循环投递任务取消信号失败: %s", exc)
         elif fut is not None and not fut.done():
             fut.cancel()
 
         if fut is not None:
             try:
                 fut.result(timeout=wait_timeout)
-            except Exception:
+            except (concurrent.futures.CancelledError, concurrent.futures.TimeoutError):
                 pass
+            except Exception as exc:
+                _LOG.debug("等待任务停止返回异常: %s", exc)
 
         with self._lock:
             finished = fut is None or fut.done()
@@ -540,12 +546,12 @@ class TaskManager:
                 self._broadcast_timer = None
         try:
             self.stop_task(wait_timeout=3.0)
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.debug("关闭服务时停止当前任务失败: %s", exc)
         try:
             self._shutdown_manager.reset()
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.debug("重置关机管理器失败: %s", exc)
         if (
             self._loop_thread.is_alive()
             and threading.current_thread() is not self._loop_thread
@@ -558,8 +564,8 @@ class TaskManager:
                     await asyncio.wait_for(
                         Autovisor.close_retained_browser(), timeout=5.0
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _LOG.debug("关闭服务时清理残留浏览器失败: %s", exc)
                 current = asyncio.current_task()
                 pending = [
                     t for t in asyncio.all_tasks() if t is not current and not t.done()
@@ -572,24 +578,24 @@ class TaskManager:
             try:
                 cancel_fut = asyncio.run_coroutine_threadsafe(_cancel_remaining(), self._loop)
                 cancel_fut.result(timeout=7.0)
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("等待事件循环剩余协程退出失败: %s", exc)
             try:
                 self._loop.call_soon_threadsafe(self._loop.stop)
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("停止事件循环失败: %s", exc)
             self._loop_thread.join(timeout=3.0)
         if not self._loop_thread.is_alive() and not self._loop.is_closed():
             try:
                 self._loop.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOG.debug("关闭事件循环资源失败: %s", exc)
         try:
             from modules import llm
 
             llm.close_all_http_sessions()
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.debug("关闭 LLM HTTP 会话失败: %s", exc)
 
     def solve_captcha(
         self,
@@ -618,6 +624,326 @@ class TaskManager:
             fut.cancel()
             raise
 
+    def _bind_task_run(
+        self,
+        logger,
+        run_id: int,
+        cancel_event: threading.Event | None,
+    ) -> tuple[bool, bool]:
+        with self._lock:
+            if self._run_id != run_id:
+                return False, False
+            logger.emit_debug = self._debug_log_enabled
+            already_cancelled = self._cancel_requested or (
+                cancel_event is not None and cancel_event.is_set()
+            )
+            self._active_task = asyncio.current_task()
+            self._active_logger = logger
+            return True, already_cancelled
+
+    def _prepare_task_runtime(
+        self,
+        mode: str,
+        run_id: int,
+        cancel_event: threading.Event | None,
+        logger,
+        *,
+        autovisor_mod,
+        installer_mod,
+        llm_mod,
+        progress_mod,
+        config_cls,
+        ensure_config_files_fn,
+        notifier_cls,
+        get_runtime_path_fn,
+    ):
+        config_path = os.path.join(self.data_dir, "config.ini")
+        mirrors_path = os.path.join(self.data_dir, "data", "mirrors.json")
+        created_files = ensure_config_files_fn(config_path)
+        config = config_cls(config_path, mirrors_path)
+        if cancel_event is not None:
+            config._cancel_event = cancel_event
+
+        # 先按用户配置维护旧日志, 再切换本轮日志, 避免用默认保留期误删
+        logger.configure_from_config(config)
+        log_file = logger.start_new_run()
+        logger.set_event_sink(
+            lambda kind, payload: self.on_logger_event(kind, payload, run_id=run_id)
+        )
+        progress_mod.set_progress_sink(
+            lambda desc, percent, remaining: self.on_progress(
+                desc, percent, remaining, run_id=run_id
+            )
+        )
+
+        with self._lock:
+            if self._run_id != run_id:
+                return None
+            self._state["logFilePath"] = log_file
+            self._broadcast_locked()
+
+        logger.section("初始化")
+        log_runtime_environment(
+            logger,
+            run_mode="桌面端内置后端(打包)" if getattr(sys, "frozen", False) else "桌面端内置后端(源码)",
+            log_file=log_file,
+            extra_fields={"任务模式": mode, "数据目录": self.data_dir},
+        )
+        installer_mod.validate_python_version()
+        for path in created_files:
+            logger.info(f"已生成默认配置文件: {path}", shift=True)
+
+        cfg_debug = bool(getattr(config, "enableDebugLog", False))
+        with self._lock:
+            debug_enabled = cfg_debug or self._debug_log_enabled
+            self._debug_log_enabled = debug_enabled
+        logger.emit_debug = debug_enabled
+
+        if mode == "study":
+            with self._lock:
+                quiz_only = bool(getattr(config, "quizOnlyMode", False))
+                self._state["quizOnlyMode"] = quiz_only
+                self._state["reviewMode"] = (
+                    False if quiz_only else bool(getattr(config, "reviewMode", False))
+                )
+                if not self._shutdown_cancelled_for_run:
+                    self._state["shutdownOnComplete"] = bool(
+                        getattr(config, "shutdownOnComplete", False)
+                    )
+                self._broadcast_locked()
+
+        cookie_path = get_runtime_path_fn("data", "cookies.json")
+        autovisor_mod.COOKIE_PATH = cookie_path
+        llm_mod.reset_cache()
+        llm_mod.set_proxy(getattr(config, "proxy", ""))
+        with notifier_cls.from_config(config, logger=logger) as notifier_preview:
+            configured_channels = ",".join(notifier_preview.configured_channels()) or "未配置"
+        logger.context(配置文件=config_path, 任务模式=mode)
+        log_runtime_config(
+            logger,
+            config,
+            configured_channels=configured_channels,
+            llm_module=llm_mod,
+        )
+        return config, cookie_path
+
+    async def _run_task_mode(
+        self,
+        mode: str,
+        target: str,
+        config,
+        logger,
+        cookie_path: str,
+        *,
+        autovisor_mod,
+        check_browser_fn,
+        check_course_fn,
+        import_cookies_fn,
+    ) -> int:
+        exit_code = 0
+        if mode == "import_cookies":
+            count = import_cookies_fn(target, cookie_path)
+            logger.info(f"已安全导入 {count} 条智慧树 Cookie.", shift=True)
+            logger.event("导入Cookies", 条数=count, 目标=cookie_path)
+            exit_code = 0
+        elif mode == "check_browser":
+            exit_code = await check_browser_fn(config, logger, cookie_path)
+        elif mode == "check_course":
+            exit_code = await check_course_fn(target, config, logger, cookie_path)
+        elif mode == "study":
+            if not config.course_urls:
+                logger.error("未检测到有效课程链接，请先勾选或添加课程！")
+                exit_code = 2
+            else:
+                config._keep_browser_on_exam_attention = True
+                ok = await autovisor_mod.main(config)
+                exit_code = 0 if ok else 1
+        if exit_code == 0:
+            logger.info("任务已正常完成。")
+        return exit_code
+
+    def _compute_terminal_status_locked(self, exit_code: int) -> str:
+        if self._cancel_requested or exit_code == -1:
+            return "cancelled"
+        if exit_code == 0:
+            return "time_limit" if self._state["status"] == "time_limit" else "completed"
+        return "error"
+
+    def _should_schedule_shutdown_locked(
+        self,
+        mode: str,
+        terminal_status: str,
+        *,
+        require_critical: bool = False,
+    ) -> bool:
+        has_critical = bool(self._state.get("criticalFailure"))
+        critical_matches = has_critical if require_critical else (not has_critical)
+        return (
+            mode == "study"
+            and terminal_status in SHUTDOWN_OUTCOMES
+            and bool(self._state.get("shutdownOnComplete"))
+            and critical_matches
+            and not self._shutdown_cancelled_for_run
+            and not self._closed
+        )
+
+    def _warn_if_shutdown_suppressed(
+        self,
+        mode: str,
+        exit_code: int,
+        logger,
+    ) -> None:
+        with self._lock:
+            pre_terminal = self._compute_terminal_status_locked(exit_code)
+            pre_critical_reason = str(
+                self._state.get("criticalFailureReason") or ""
+            ).strip()
+            suppress_shutdown = self._should_schedule_shutdown_locked(
+                mode, pre_terminal, require_critical=True
+            )
+        if suppress_shutdown:
+            reason_hint = f"（{pre_critical_reason}）" if pre_critical_reason else ""
+            logger.warn(
+                f"检测到正式考试关键失败{reason_hint}，已自动跳过任务完成后的自动关机，请人工核对考试状态。",
+                shift=True,
+            )
+
+    def _resolve_fallback_error_locked(self, exit_code: int, error_msg: str) -> str:
+        if error_msg:
+            return error_msg
+        if self._state["errorMessage"]:
+            return self._state["errorMessage"]
+        for entry in reversed(self._log_ring):
+            if entry.get("level") in ("error", "warning"):
+                msg_text = str(entry.get("message") or "").strip()
+                if msg_text:
+                    return msg_text
+        return f"任务异常结束（退出码 {exit_code}），请查看日志"
+
+    def _apply_shutdown_outcome_locked(self, run_id: int, shutdown_info: dict) -> None:
+        if shutdown_info.get("state") == "scheduled" and (
+            self._state["status"] == "cancelled"
+            or self._shutdown_cancelled_for_run
+            or self._closed
+        ):
+            try:
+                self._shutdown_manager.cancel(run_id)
+            except Exception as exc:
+                _LOG.debug("取消竞态期间触发的自动关机计划失败: %s", exc)
+            self._state["shutdownOnComplete"] = False
+            self._state["shutdown"] = {"state": "cancelled"}
+            return
+
+        self._state["shutdown"] = shutdown_info
+        if shutdown_info.get("state") == "scheduled":
+            delay_secs = shutdown_info["delaySeconds"]
+            self._push_log_locked(
+                "warning",
+                f"学习任务已结束，系统将在 {delay_secs} 秒后自动关机，可在运行监控页取消关机",
+            )
+        elif shutdown_info.get("state") == "failed":
+            err_detail = shutdown_info.get("error") or "系统拒绝了关机请求"
+            self._push_log_locked("error", f"自动关机启动失败：{err_detail}")
+
+    def _commit_terminal_state_locked(
+        self,
+        run_id: int,
+        exit_code: int,
+        error_msg: str,
+        shutdown_info: dict | None,
+    ) -> None:
+        final_attention = str(self._state.get("needsAttention") or "").strip()
+        final_critical = bool(self._state.get("criticalFailure"))
+        final_critical_reason = str(
+            self._state.get("criticalFailureReason") or ""
+        ).strip()
+        cancelled = self._cancel_requested or exit_code == -1
+        keep_critical = exit_code == 0 and not cancelled and final_critical
+
+        self._active_task = None
+        self._cancel_event = None
+        self._state["finishedAt"] = _now_secs()
+        self._state["criticalFailure"] = keep_critical
+        self._state["criticalFailureReason"] = (
+            final_critical_reason if keep_critical else ""
+        )
+        self._state["needsAttention"] = (
+            final_attention or final_critical_reason if keep_critical else ""
+        )
+
+        if cancelled:
+            self._state["status"] = "cancelled"
+            self._state["stage"] = "已停止"
+            self._state["exitCode"] = None
+        elif exit_code == 0:
+            if self._state["status"] != "time_limit":
+                self._state["status"] = "completed"
+            self._state["stage"] = "已结束"
+            self._state["exitCode"] = 0
+        else:
+            self._state["status"] = "error"
+            self._state["stage"] = "异常结束"
+            self._state["exitCode"] = exit_code
+            self._state["errorMessage"] = self._resolve_fallback_error_locked(
+                exit_code, error_msg
+            )
+
+        if shutdown_info is not None:
+            self._apply_shutdown_outcome_locked(run_id, shutdown_info)
+        self._broadcast_locked(urgent=True)
+
+    def _finalize_task_run(
+        self,
+        mode: str,
+        run_id: int,
+        logger,
+        progress_mod,
+        exit_code: int,
+        error_msg: str,
+    ) -> None:
+        with self._lock:
+            is_current_run = self._run_id == run_id
+            if is_current_run and self._active_logger is logger:
+                self._active_logger = None
+        if not is_current_run:
+            return
+
+        self._warn_if_shutdown_suppressed(mode, exit_code, logger)
+        logger.emit_debug = False
+        try:
+            logger.save(inform=False)
+        except Exception as exc:
+            _LOG.debug("任务收尾保存日志失败: %s", exc)
+        logger.clear_context()
+        logger.set_event_sink(None)
+        progress_mod.set_progress_sink(None)
+
+        with self._shutdown_lock:
+            with self._lock:
+                if self._run_id != run_id:
+                    return
+                terminal_status = self._compute_terminal_status_locked(exit_code)
+                should_schedule = self._should_schedule_shutdown_locked(
+                    mode, terminal_status
+                )
+
+            shutdown_info = None
+            if should_schedule:
+                try:
+                    shutdown_info = self._shutdown_manager.schedule(run_id)
+                except Exception as exc:
+                    shutdown_info = {
+                        "state": "failed",
+                        "error": str(exc).strip() or "系统拒绝了关机请求",
+                    }
+
+            with self._lock:
+                if self._run_id != run_id:
+                    return
+                self._commit_terminal_state_locked(
+                    run_id, exit_code, error_msg, shutdown_info
+                )
+
     async def _execute_task(
         self,
         mode: str,
@@ -634,111 +960,48 @@ class TaskManager:
         from modules.utils import get_runtime_path, import_zhihuishu_cookies
 
         logger = Logger()
-        with self._lock:
-            if self._run_id != run_id:
-                return
-            logger.emit_debug = self._debug_log_enabled
-            already_cancelled = self._cancel_requested or (
-                cancel_event is not None and cancel_event.is_set()
-            )
-            self._active_task = asyncio.current_task()
-            self._active_logger = logger
+        is_current, already_cancelled = self._bind_task_run(logger, run_id, cancel_event)
+        if not is_current:
+            return
         Autovisor.logger = logger
         try:
             await Autovisor.close_retained_browser()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(f"任务启动前清理残留浏览器失败: {exc}")
 
         exit_code = 0
         error_msg = ""
-        log_file = ""
         try:
             if already_cancelled:
                 raise asyncio.CancelledError()
-            config_path = os.path.join(self.data_dir, "config.ini")
-            mirrors_path = os.path.join(self.data_dir, "data", "mirrors.json")
-            created_files = ensure_config_files(config_path)
-            config = Config(config_path, mirrors_path)
-            if cancel_event is not None:
-                setattr(config, "_cancel_event", cancel_event)
-            # 先按用户配置维护旧日志, 再切换本轮日志, 避免用默认保留期误删
-            logger.configure_from_config(config)
-            log_file = logger.start_new_run()
-            logger.set_event_sink(
-                lambda kind, payload: self.on_logger_event(kind, payload, run_id=run_id)
-            )
-            progress.set_progress_sink(
-                lambda desc, percent, remaining: self.on_progress(
-                    desc, percent, remaining, run_id=run_id
-                )
-            )
-
-            with self._lock:
-                if self._run_id != run_id:
-                    return
-                self._state["logFilePath"] = log_file
-                self._broadcast_locked()
-
-            logger.section("初始化")
-            log_runtime_environment(
+            prepared = self._prepare_task_runtime(
+                mode,
+                run_id,
+                cancel_event,
                 logger,
-                run_mode="桌面端内置后端(打包)" if getattr(sys, "frozen", False) else "桌面端内置后端(源码)",
-                log_file=log_file,
-                extra_fields={"任务模式": mode, "数据目录": self.data_dir},
+                autovisor_mod=Autovisor,
+                installer_mod=installer,
+                llm_mod=llm,
+                progress_mod=progress,
+                config_cls=Config,
+                ensure_config_files_fn=ensure_config_files,
+                notifier_cls=Notifier,
+                get_runtime_path_fn=get_runtime_path,
             )
-            installer.validate_python_version()
-            for path in created_files:
-                logger.info(f"已生成默认配置文件: {path}", shift=True)
-            cfg_debug = bool(getattr(config, "enableDebugLog", False))
-            with self._lock:
-                debug_enabled = cfg_debug or self._debug_log_enabled
-                self._debug_log_enabled = debug_enabled
-            logger.emit_debug = debug_enabled
-            if mode == "study":
-                with self._lock:
-                    quiz_only = bool(getattr(config, "quizOnlyMode", False))
-                    self._state["quizOnlyMode"] = quiz_only
-                    self._state["reviewMode"] = (
-                        False if quiz_only else bool(getattr(config, "reviewMode", False))
-                    )
-                    if not self._shutdown_cancelled_for_run:
-                        self._state["shutdownOnComplete"] = bool(
-                            getattr(config, "shutdownOnComplete", False)
-                        )
-                    self._broadcast_locked()
-            cookie_path = get_runtime_path("data", "cookies.json")
-            Autovisor.COOKIE_PATH = cookie_path
-            llm.reset_cache()
-            llm.set_proxy(getattr(config, "proxy", ""))
-            with Notifier.from_config(config, logger=logger) as notifier_preview:
-                configured_channels = ",".join(notifier_preview.configured_channels()) or "未配置"
-            logger.context(配置文件=config_path, 任务模式=mode)
-            log_runtime_config(
-                logger,
+            if prepared is None:
+                return
+            config, cookie_path = prepared
+            exit_code = await self._run_task_mode(
+                mode,
+                target,
                 config,
-                configured_channels=configured_channels,
-                llm_module=llm,
+                logger,
+                cookie_path,
+                autovisor_mod=Autovisor,
+                check_browser_fn=check_browser,
+                check_course_fn=check_course,
+                import_cookies_fn=import_zhihuishu_cookies,
             )
-
-            if mode == "import_cookies":
-                count = import_zhihuishu_cookies(target, cookie_path)
-                logger.info(f"已安全导入 {count} 条智慧树 Cookie.", shift=True)
-                logger.event("导入Cookies", 条数=count, 目标=cookie_path)
-                exit_code = 0
-            elif mode == "check_browser":
-                exit_code = await check_browser(config, logger, cookie_path)
-            elif mode == "check_course":
-                exit_code = await check_course(target, config, logger, cookie_path)
-            elif mode == "study":
-                if not config.course_urls:
-                    logger.error("未检测到有效课程链接，请先勾选或添加课程！")
-                    exit_code = 2
-                else:
-                    setattr(config, "_keep_browser_on_exam_attention", True)
-                    ok = await Autovisor.main(config)
-                    exit_code = 0 if ok else 1
-            if exit_code == 0:
-                logger.info("任务已正常完成。")
         except asyncio.CancelledError:
             exit_code = -1
             logger.warn("学习任务已由用户取消。", shift=True)
@@ -751,163 +1014,4 @@ class TaskManager:
             error_msg = f"{type(exc).__name__}: {exc}"
             logger.log_exception("任务执行过程中出现异常.", exc, shift=True)
         finally:
-            with self._lock:
-                is_current_run = self._run_id == run_id
-                if is_current_run and self._active_logger is logger:
-                    self._active_logger = None
-            if is_current_run:
-                with self._lock:
-                    pre_cancelled = self._cancel_requested or exit_code == -1
-                    pre_terminal = (
-                        "cancelled"
-                        if pre_cancelled
-                        else (
-                            "time_limit"
-                            if exit_code == 0 and self._state["status"] == "time_limit"
-                            else ("completed" if exit_code == 0 else "error")
-                        )
-                    )
-                    pre_critical = bool(self._state.get("criticalFailure"))
-                    pre_critical_reason = str(
-                        self._state.get("criticalFailureReason") or ""
-                    ).strip()
-                    suppress_shutdown = (
-                        mode == "study"
-                        and pre_terminal in SHUTDOWN_OUTCOMES
-                        and bool(self._state.get("shutdownOnComplete"))
-                        and pre_critical
-                        and not self._shutdown_cancelled_for_run
-                        and not self._closed
-                    )
-                if suppress_shutdown:
-                    reason_hint = f"（{pre_critical_reason}）" if pre_critical_reason else ""
-                    logger.warn(
-                        f"检测到正式考试关键失败{reason_hint}，已自动跳过任务完成后的自动关机，请人工核对考试状态。",
-                        shift=True,
-                    )
-                logger.emit_debug = False
-                try:
-                    logger.save(inform=False)
-                except Exception:
-                    pass
-                logger.clear_context()
-                logger.set_event_sink(None)
-                progress.set_progress_sink(None)
-
-                with self._shutdown_lock:
-                    with self._lock:
-                        if self._run_id != run_id:
-                            return
-                        cancelled = self._cancel_requested or exit_code == -1
-                        if cancelled:
-                            terminal_status = "cancelled"
-                        elif exit_code == 0:
-                            terminal_status = (
-                                "time_limit"
-                                if self._state["status"] == "time_limit"
-                                else "completed"
-                            )
-                        else:
-                            terminal_status = "error"
-                        has_critical = bool(self._state.get("criticalFailure"))
-                        should_schedule = (
-                            mode == "study"
-                            and terminal_status in SHUTDOWN_OUTCOMES
-                            and bool(self._state.get("shutdownOnComplete"))
-                            and not has_critical
-                            and not self._shutdown_cancelled_for_run
-                            and not self._closed
-                        )
-
-                    shutdown_info = None
-                    if should_schedule:
-                        try:
-                            shutdown_info = self._shutdown_manager.schedule(run_id)
-                        except Exception as exc:
-                            shutdown_info = {
-                                "state": "failed",
-                                "error": str(exc).strip() or "系统拒绝了关机请求",
-                            }
-
-                    with self._lock:
-                        if self._run_id != run_id:
-                            return
-                        final_attention = str(
-                            self._state.get("needsAttention") or ""
-                        ).strip()
-                        final_critical = bool(self._state.get("criticalFailure"))
-                        final_critical_reason = str(
-                            self._state.get("criticalFailureReason") or ""
-                        ).strip()
-                        keep_critical = (
-                            exit_code == 0
-                            and not (self._cancel_requested or exit_code == -1)
-                            and final_critical
-                        )
-                        self._active_task = None
-                        self._cancel_event = None
-                        self._state["finishedAt"] = _now_secs()
-                        self._state["criticalFailure"] = keep_critical
-                        self._state["criticalFailureReason"] = (
-                            final_critical_reason if keep_critical else ""
-                        )
-                        self._state["needsAttention"] = (
-                            final_attention or final_critical_reason
-                            if keep_critical
-                            else ""
-                        )
-                        if self._cancel_requested or exit_code == -1:
-                            self._state["status"] = "cancelled"
-                            self._state["stage"] = "已停止"
-                            self._state["exitCode"] = None
-                        elif exit_code == 0:
-                            if self._state["status"] != "time_limit":
-                                self._state["status"] = "completed"
-                            self._state["stage"] = "已结束"
-                            self._state["exitCode"] = 0
-                        else:
-                            self._state["status"] = "error"
-                            self._state["stage"] = "异常结束"
-                            self._state["exitCode"] = exit_code
-                            if error_msg:
-                                self._state["errorMessage"] = error_msg
-                            elif not self._state["errorMessage"]:
-                                fallback_reason = ""
-                                for entry in reversed(self._log_ring):
-                                    if entry.get("level") in ("error", "warning"):
-                                        msg_text = str(entry.get("message") or "").strip()
-                                        if msg_text:
-                                            fallback_reason = msg_text
-                                            break
-                                self._state["errorMessage"] = fallback_reason or (
-                                    f"任务异常结束（退出码 {exit_code}），请查看日志"
-                                )
-
-                        if shutdown_info is not None:
-                            if (
-                                shutdown_info.get("state") == "scheduled"
-                                and (
-                                    self._state["status"] == "cancelled"
-                                    or self._shutdown_cancelled_for_run
-                                    or self._closed
-                                )
-                            ):
-                                try:
-                                    self._shutdown_manager.cancel(run_id)
-                                except Exception:
-                                    pass
-                                self._state["shutdownOnComplete"] = False
-                                self._state["shutdown"] = {"state": "cancelled"}
-                            else:
-                                self._state["shutdown"] = shutdown_info
-                                if shutdown_info.get("state") == "scheduled":
-                                    self._push_log_locked(
-                                        "warning",
-                                        f"学习任务已结束，系统将在 {shutdown_info['delaySeconds']} 秒后自动关机，可在运行监控页取消关机",
-                                    )
-                                elif shutdown_info.get("state") == "failed":
-                                    self._push_log_locked(
-                                        "error",
-                                        f"自动关机启动失败：{shutdown_info.get('error') or '系统拒绝了关机请求'}",
-                                    )
-                        self._broadcast_locked(urgent=True)
+            self._finalize_task_run(mode, run_id, logger, progress, exit_code, error_msg)

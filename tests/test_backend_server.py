@@ -128,7 +128,10 @@ class TaskManagerUnitTests(unittest.TestCase):
                 self.assertAlmostEqual(snap["lessonProgress"], 85.0)
                 self.assertIn("第 2 轮", snap["progressDesc"])
 
-                mgr.on_logger_event("event", {"name": "知识点完成", "fields": {"名称": "极限定义", "前": 45, "后": 100, "轮次": 1}})
+                mgr.on_logger_event(
+                    "event",
+                    {"name": "知识点完成", "fields": {"名称": "极限定义", "前": 45, "后": 100, "轮次": 1}},
+                )
                 snap = mgr.snapshot()
                 self.assertAlmostEqual(snap["lessonProgress"], 100.0)
                 self.assertEqual(len(snap["completedLessons"]), 1)
@@ -472,7 +475,16 @@ class BackendServerProcessTests(unittest.TestCase):
                 for endpoint, body in (
                     ("/api/notify/test", {"provider": ""}),
                     ("/api/llm/test", {"llm": {"apiBase": "invalid", "model": "x"}}),
-                    ("/api/llm/models", {"llm": {"apiBase": "https://x.openai.azure.com", "apiFormat": "azure", "apiKey": "k"}}),
+                    (
+                        "/api/llm/models",
+                        {
+                            "llm": {
+                                "apiBase": "https://x.openai.azure.com",
+                                "apiFormat": "azure",
+                                "apiKey": "k",
+                            }
+                        },
+                    ),
                 ):
                     req_post = urllib.request.Request(
                         f"{base_url}{endpoint}",
@@ -1059,7 +1071,7 @@ class Phase2TaskCancellationTests(unittest.TestCase):
                     mock.patch("playwright.async_api.async_playwright", return_value=FakePlaywrightCtx()),
                     mock.patch("modules.slider.resolve_captcha_target", side_effect=never_finish),
                 ):
-                    with self.assertRaises(Exception):
+                    with self.assertRaises(TimeoutError):
                         mgr.solve_captcha(
                             "http://127.0.0.1:9222",
                             "https://passport.zhihuishu.com/login",

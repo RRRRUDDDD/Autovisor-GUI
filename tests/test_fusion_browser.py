@@ -89,10 +89,16 @@ class FusionBrowserTests(unittest.IsolatedAsyncioTestCase):
         from modules.course_runner import run_course, CourseOutcome
         await self.page.set_content('''
           <section class="chapter-item" id="chapter-1"><header class="item-name">第一章</header>
-            <div class="chapter-content-second" id="a"><span class="item-name">第一节</span><i class="finish-icon"></i></div>
-            <div class="chapter-content-second" id="b"><span class="item-name">第二节</span><span class="el-progress" aria-valuenow="12"></span></div>
+            <div class="chapter-content-second" id="a">
+              <span class="item-name">第一节</span><i class="finish-icon"></i>
+            </div>
+            <div class="chapter-content-second" id="b">
+              <span class="item-name">第二节</span><span class="el-progress" aria-valuenow="12"></span>
+            </div>
           </section>
-          <div class="chapter-item" id="c"><span class="item-name">第二章第一节</span><span class="el-progress" aria-valuenow="0"></span></div>
+          <div class="chapter-item" id="c">
+            <span class="item-name">第二章第一节</span><span class="el-progress" aria-valuenow="0"></span>
+          </div>
           <video></video>
           <script>
           ['a', 'b', 'c'].forEach(id => document.getElementById(id).onclick = event => {
@@ -107,7 +113,13 @@ class FusionBrowserTests(unittest.IsolatedAsyncioTestCase):
             await lesson.evaluate("el => el.insertAdjacentHTML('beforeend', '<i class=finish-icon></i>')")
             return 0, True, False
         with patch('modules.course_runner.learn_lesson', finish):
-            result = await run_course(self.page, FUSION_CATALOG, SimpleNamespace(limitMaxTime=0), Mock(), asyncio.Event())
+            result = await run_course(
+                self.page,
+                FUSION_CATALOG,
+                SimpleNamespace(limitMaxTime=0),
+                Mock(),
+                asyncio.Event(),
+            )
         self.assertIs(result, CourseOutcome.COMPLETED)
         self.assertEqual(learned, ['b', 'c'])
 

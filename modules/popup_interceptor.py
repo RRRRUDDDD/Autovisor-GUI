@@ -55,7 +55,7 @@ class PopupAnswerInterceptor:
         self.hit_count = 0
 
     # ------------------------------------------------------------- lifecycle
-    def attach(self) -> "PopupAnswerInterceptor":
+    def attach(self) -> PopupAnswerInterceptor:
         if self._attached:
             return self
         self.page.on("response", self._on_response)

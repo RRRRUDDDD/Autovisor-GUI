@@ -2,7 +2,6 @@ import asyncio
 import unittest
 
 from modules.popup_interceptor import (
-    POPUP_ANSWER_ENDPOINT,
     PopupAnswerInterceptor,
     normalize_option_text,
     strip_option_prefix,

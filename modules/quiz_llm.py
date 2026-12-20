@@ -372,7 +372,8 @@ def _quiz_prompt(text: str) -> str:
     "reason": "一句话理由"}}]}}
 
 规则:
-1. answer 对选择/判断题是选项下标数组（从 0 开始），单选长度 1、多选长度 >=1；填空题 options 留空数组、answer 是 ["答案文本"]。
+1. answer 对选择/判断题是选项下标数组（从 0 开始），单选长度 1、多选长度 >=1；
+   填空题 options 留空数组、answer 是 ["答案文本"]。
 2. option 必须抄页面上的选项原文，不要带 "A."、"B." 之类字母前缀，不要改写。
 3. 判断题（对/错、正确/错误）按两个选项处理。
 4. 没把握也要给最可能的答案，confidence 填 low。
@@ -447,7 +448,12 @@ async def solve_quiz_page(text: str, answerer=None) -> list:
         qtype = str(q.get("type") or q.get("题型") or "").lower()
         raw_answer = q.get("answer", q.get("答案"))
         if qtype not in ("single", "multiple", "judge", "fill"):
-            qtype = "fill" if not options else ("multiple" if isinstance(raw_answer, list) and len(raw_answer) > 1 else "single")
+            if not options:
+                qtype = "fill"
+            elif isinstance(raw_answer, list) and len(raw_answer) > 1:
+                qtype = "multiple"
+            else:
+                qtype = "single"
         if qtype == "fill":
             ans_text = raw_answer[0] if isinstance(raw_answer, list) and raw_answer else raw_answer
             questions.append({

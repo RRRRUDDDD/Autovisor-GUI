@@ -1,7 +1,6 @@
 # encoding=utf-8
 """智慧树接口的 AES-CBC 报文加密与 AI 问答签名."""
 import hashlib
-import json
 import random
 import string
 from base64 import b64decode, b64encode

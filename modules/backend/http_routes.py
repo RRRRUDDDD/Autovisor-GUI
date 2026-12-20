@@ -317,7 +317,7 @@ class BackendRequestHandler(BaseHTTPRequestHandler):
                     else:
                         event_name, data = "state", item
                     payload = json.dumps(data, ensure_ascii=False)
-                    chunk = f"event: {event_name}\ndata: {payload}\n\n".encode("utf-8")
+                    chunk = f"event: {event_name}\ndata: {payload}\n\n".encode()
                 except queue.Empty:
                     chunk = b": keepalive\n\n"
                 self.wfile.write(chunk)
@@ -634,7 +634,7 @@ class BackendRequestHandler(BaseHTTPRequestHandler):
                 self.server.manager.data_dir, "data", "cookies.json"
             )
             try:
-                with open(cookie_path, "r", encoding="utf-8") as file:
+                with open(cookie_path, encoding="utf-8") as file:
                     raw_cookies = json.load(file)
             except OSError:
                 raw_cookies = []

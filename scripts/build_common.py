@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
-from typing import Iterable, Sequence
+from collections.abc import Iterable, Sequence
 
 # 必须与 modules.installer.SUPPORTED_PYTHON 一致: 冻结产物内嵌的解释器会由
 # 启动时校验, 不在范围内会直接拒绝运行。

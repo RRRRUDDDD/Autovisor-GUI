@@ -100,14 +100,33 @@ class CaptchaCommonAndRouterTests(unittest.TestCase):
         self.assertTrue(callable(captcha_router.solve_slider_captcha))
         self.assertTrue(callable(captcha_router.solve_any_captcha))
 
-        root = Path(__file__).resolve().parents[1] / "modules"
+        root = Path(__file__).resolve().parents[1] / "modules" / "captcha"
         ts_src = (root / "tencent_slider.py").read_text(encoding="utf-8")
         cc_src = (root / "click_captcha.py").read_text(encoding="utf-8")
         sl_src = (root / "slider.py").read_text(encoding="utf-8")
         self.assertNotIn("modules.slider", ts_src)
+        self.assertNotIn("modules.captcha.slider", ts_src)
         self.assertNotIn("modules.tencent_slider", cc_src)
+        self.assertNotIn("modules.captcha.tencent_slider", cc_src)
         self.assertNotIn("modules.tencent_slider", sl_src)
+        self.assertNotIn("modules.captcha.tencent_slider", sl_src)
         self.assertNotIn("global cv2", sl_src)
+        # Verify top-level shims alias the exact modules.captcha.* module objects
+        from modules import captcha
+
+        for mod_name in (
+            "captcha_common",
+            "captcha_router",
+            "click_captcha",
+            "slider",
+            "tencent_slider",
+            "yidun_click",
+            "yidun_fp",
+            "yidun_http",
+        ):
+            top_mod = __import__(f"modules.{mod_name}", fromlist=[mod_name])
+            sub_mod = getattr(captcha, mod_name)
+            self.assertIs(top_mod, sub_mod)
         # Verify Linux font fallbacks exist in click_captcha
         fonts = click_captcha._font_candidates()
         self.assertTrue(any("DejaVuSans-Bold" in f for f in fonts))

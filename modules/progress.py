@@ -1,7 +1,5 @@
 # encoding=utf-8
-import os
 import random
-import sys
 import time
 from playwright.async_api import Page, TimeoutError
 from modules.lesson_navigation import (

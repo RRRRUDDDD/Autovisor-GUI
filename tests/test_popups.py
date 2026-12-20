@@ -140,7 +140,11 @@ class PopupBrowserTests(unittest.IsolatedAsyncioTestCase):
               <div class="el-dialog studytime-div" style="width:460px;height:260px;background:#fff;">
                 <div class="el-dialog__header">
                   <span class="el-dialog__title">学前必读</span>
-                  <i class="iconfont iconguanbi" id="real-close" style="display:inline-block;width:20px;height:20px;">×</i>
+                  <i
+                    class="iconfont iconguanbi"
+                    id="real-close"
+                    style="display:inline-block;width:20px;height:20px;"
+                  >×</i>
                 </div>
                 <div class="el-dialog__body">本课程平时成绩含随堂练习 10%，请按时完成学习。</div>
               </div>

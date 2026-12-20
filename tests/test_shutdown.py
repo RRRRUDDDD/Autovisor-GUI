@@ -1,7 +1,6 @@
 # encoding=utf-8
 import asyncio
 import os
-import subprocess
 import tempfile
 import threading
 import time
@@ -55,7 +54,7 @@ class ShutdownManagerTests(unittest.TestCase):
         self.assertEqual(mgr.cancel(1), {"state": "cancelled"})
 
         mgr_err = ShutdownManager(
-            runner=lambda args, **kwargs: _FakeCompleted(5, stderr="拒绝访问".encode("utf-8")),
+            runner=lambda args, **kwargs: _FakeCompleted(5, stderr="拒绝访问".encode()),
             platform="win32",
         )
         with self.assertRaisesRegex(RuntimeError, "拒绝访问"):
@@ -63,7 +62,7 @@ class ShutdownManagerTests(unittest.TestCase):
 
     def test_windows_schedule_raises_on_nonzero_exit(self):
         mgr = ShutdownManager(
-            runner=lambda args, **kwargs: _FakeCompleted(1, stderr="权限不足".encode("utf-8")),
+            runner=lambda args, **kwargs: _FakeCompleted(1, stderr="权限不足".encode()),
             platform="win32",
         )
         with self.assertRaisesRegex(RuntimeError, "权限不足"):

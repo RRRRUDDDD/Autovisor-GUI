@@ -7,10 +7,13 @@ from urllib.parse import urlparse
 from playwright.async_api import Locator, Page, TimeoutError
 
 from modules.course_runner import CourseOutcome
+from modules.logger import Logger
 from modules.popups import dismiss_course_popups
 from modules.progress import show_course_progress
 from modules.text_utils import normalize_text, parse_percent as _parse_percent_shared
 from modules.utils import get_video_attr
+
+_mod_logger = Logger()
 
 
 AI_SMART_HOST = "ai-smart-course-student-pro.zhihuishu.com"
@@ -442,7 +445,8 @@ async def get_segment_range(page: Page) -> tuple[int | None, int | None]:
         text = await page.locator(".resources-talk .segment-btn").first.text_content(
             timeout=1000
         )
-    except Exception:
+    except Exception as exc:
+        _mod_logger.debug(f"读取视频分段范围失败: {exc}")
         return None, None
     return parse_segment_range(text)
 
@@ -452,7 +456,8 @@ async def get_display_time(page: Page) -> int | None:
         text = await page.locator(".nPlayTime .currentTime").first.text_content(
             timeout=1000
         )
-    except Exception:
+    except Exception as exc:
+        _mod_logger.debug(f"读取播放器当前时间失败: {exc}")
         return None
     return parse_clock(normalize_text(text))
 
@@ -551,8 +556,8 @@ async def _mute_player(page: Page) -> None:
                 if (v) { v.muted = true; v.volume = 0; }
             }"""
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        _mod_logger.debug(f"设置 ai-smart 播放器静音状态失败: {exc}")
     for selector in (
         ".vjs-mute-control",
         "[class*=mute]",
@@ -565,7 +570,8 @@ async def _mute_player(page: Page) -> None:
             if await locator.count():
                 await locator.click(timeout=2000)
                 return
-        except Exception:
+        except Exception as exc:
+            _mod_logger.debug(f"点击静音控件 ({selector}) 失败: {exc}")
             continue
 
 
@@ -660,7 +666,8 @@ async def _play_if_paused(page: Page) -> bool:
             }"""
         )
         return bool(paused)
-    except Exception:
+    except Exception as exc:
+        _mod_logger.debug(f"检测 ai-smart 视频暂停状态失败: {exc}")
         return False
 
 
@@ -678,8 +685,8 @@ async def watch_video_resource(
     # 有些播放器不响应 video.play(), 先点一下视频区域
     try:
         await page.locator("video").first.click(timeout=3000)
-    except Exception:
-        pass
+    except Exception as exc:
+        _mod_logger.debug(f"点击 video 元素激活播放失败: {exc}")
     await _mute_player(page)
     await _play_video(page)
     segment_start, segment_end = await get_segment_range(page)
@@ -956,8 +963,8 @@ async def _try_complete_non_video_via_api(page: Page, config, logger) -> bool:
         if callable(close_fn):
             try:
                 close_fn()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"关闭 ai-smart 文档兜底客户端失败: {exc}")
 
 
 async def run_ai_smart_course(

@@ -32,7 +32,11 @@ class MeaningfulImageTests(unittest.TestCase):
 
     def test_plain_text_and_spacer_gif_have_no_meaningful_image(self):
         self.assertFalse(has_meaningful_image("<p>纯文字题干</p>"))
-        self.assertFalse(has_meaningful_image('<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">'))
+        spacer_gif = (
+            '<img src="data:image/gif;base64,'
+            'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">'
+        )
+        self.assertFalse(has_meaningful_image(spacer_gif))
         self.assertFalse(has_meaningful_image('<img>'))
         self.assertFalse(has_meaningful_image(None))
 

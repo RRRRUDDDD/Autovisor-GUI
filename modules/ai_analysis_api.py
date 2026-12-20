@@ -51,7 +51,7 @@ class AiAnalysisApi:
                     pass
             self._owns_session = False
 
-    def __enter__(self) -> "AiAnalysisApi":
+    def __enter__(self) -> AiAnalysisApi:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
