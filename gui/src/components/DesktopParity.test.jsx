@@ -229,6 +229,15 @@ describe('Desktop Parity features (Phases 1-6)', () => {
     fireEvent.click(screen.getByRole('button', { name: '知到作业' }));
     expect(cfg.llm.questionBankScopes).toEqual(['zhidao_homework', 'zhidao_exam', 'ai_exam']);
 
+    expect(screen.getByText('智能答题引擎')).toBeTruthy();
+    expect(screen.getByText('课程作答策略')).toBeTruthy();
+    expect(screen.getByText('题库需配合大模型')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '切换为题库优先直出' }));
+    expect(cfg.llm.questionBankMode).toBe('direct_first');
+
+    fireEvent.click(screen.getByRole('button', { name: '课中弹题' }));
+    expect(cfg.llm.questionBankScopes).toEqual(['zhidao_exam', 'ai_exam', 'popup_quiz']);
+
     fireEvent.change(screen.getByLabelText('作业达标得分率（%）'), {
       target: { value: '85' },
     });

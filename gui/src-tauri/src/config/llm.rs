@@ -36,10 +36,26 @@ pub const QUESTION_BANK_SCOPES: &[&str] = &[
     "zhidao_exam",
     "ai_homework",
     "ai_exam",
+    "popup_quiz",
 ];
 
 fn default_question_bank_scopes() -> Vec<String> {
     vec!["zhidao_exam".to_string(), "ai_exam".to_string()]
+}
+
+pub const QUESTION_BANK_MODES: &[&str] = &["assist", "direct_first"];
+
+fn default_question_bank_mode() -> String {
+    "assist".to_string()
+}
+
+fn normalize_question_bank_mode(raw: &str) -> String {
+    let lowered = raw.trim().to_ascii_lowercase();
+    if QUESTION_BANK_MODES.contains(&lowered.as_str()) {
+        lowered
+    } else {
+        default_question_bank_mode()
+    }
 }
 
 fn deserialize_question_bank_scopes<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
@@ -235,6 +251,8 @@ pub struct LlmConfig {
         deserialize_with = "deserialize_question_bank_scopes"
     )]
     pub question_bank_scopes: Vec<String>,
+    #[serde(default = "default_question_bank_mode", alias = "question_bank_mode")]
+    pub question_bank_mode: String,
 }
 
 impl Default for LlmConfig {
@@ -253,6 +271,7 @@ impl Default for LlmConfig {
             question_bank_token: String::new(),
             question_bank_url: default_question_bank_url(),
             question_bank_scopes: default_question_bank_scopes(),
+            question_bank_mode: default_question_bank_mode(),
         }
     }
 }
@@ -296,6 +315,7 @@ impl LlmConfig {
             question_bank_token: self.question_bank_token.trim().to_string(),
             question_bank_url: normalize_question_bank_url(&self.question_bank_url),
             question_bank_scopes: normalize_question_bank_scopes(&self.question_bank_scopes),
+            question_bank_mode: normalize_question_bank_mode(&self.question_bank_mode),
         }
     }
 
@@ -315,6 +335,7 @@ impl LlmConfig {
             "question_bank_token": norm.question_bank_token,
             "question_bank_url": norm.question_bank_url,
             "question_bank_scopes": norm.question_bank_scopes,
+            "question_bank_mode": norm.question_bank_mode,
         })
     }
 }
@@ -343,5 +364,20 @@ mod tests {
         let from_empty: LlmConfig = serde_json::from_str(r#"{"question_bank_scopes": []}"#)
             .expect("empty array should remain empty");
         assert!(from_empty.normalized().question_bank_scopes.is_empty());
+
+        let with_popup: LlmConfig = serde_json::from_str(
+            r#"{"question_bank_scopes": ["popup_quiz", "zhidao_exam"], "question_bank_mode": "DIRECT_FIRST"}"#,
+        )
+        .expect("popup_quiz scope and direct_first mode should deserialize");
+        let norm = with_popup.normalized();
+        assert_eq!(
+            norm.question_bank_scopes,
+            vec!["zhidao_exam".to_string(), "popup_quiz".to_string()]
+        );
+        assert_eq!(norm.question_bank_mode, "direct_first");
+
+        let bad_mode: LlmConfig = serde_json::from_str(r#"{"question_bank_mode": "invalid"}"#)
+            .expect("invalid mode should fall back to assist");
+        assert_eq!(bad_mode.normalized().question_bank_mode, "assist");
     }
 }

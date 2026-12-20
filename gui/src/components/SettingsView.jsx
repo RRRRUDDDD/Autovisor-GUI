@@ -130,28 +130,26 @@ const SettingsView = ({
       )}
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <AnswerEnhancementCard
-          config={config}
+        <LlmSettingsCard
           llm={llm}
+          proxy={config.proxy}
+          proxyValid={proxyValid}
+          llmBaseValid={llmBaseValid}
           taskRunning={taskRunning}
-          updateField={updateField}
           updateLlmField={updateLlmField}
           onNumberValidity={handleNumberValidity}
+          onTestLlmConnection={onTestLlmConnection}
+          onFetchLlmModels={onFetchLlmModels}
           onTestQuestionBank={onTestQuestionBank}
           onExportQuestionCache={onExportQuestionCache}
           onImportQuestionCache={onImportQuestionCache}
           onClearQuestionCache={onClearQuestionCache}
         />
 
-        <LlmSettingsCard
-          llm={llm}
-          proxy={config.proxy}
-          proxyValid={proxyValid}
-          llmBaseValid={llmBaseValid}
-          updateLlmField={updateLlmField}
+        <AnswerEnhancementCard
+          config={config}
+          updateField={updateField}
           onNumberValidity={handleNumberValidity}
-          onTestLlmConnection={onTestLlmConnection}
-          onFetchLlmModels={onFetchLlmModels}
         />
 
         <WindowBehaviorCard

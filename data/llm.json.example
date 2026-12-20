@@ -14,5 +14,6 @@
   "question_bank_scopes": [
     "zhidao_exam",
     "ai_exam"
-  ]
+  ],
+  "question_bank_mode": "assist"
 }

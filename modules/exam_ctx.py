@@ -342,10 +342,11 @@ class AiExamBase(ABC):
         result = self._bank_result(question, question_type, choices)
         return result.answer if result is not None else ""
 
-    def _build_prompt_extra(
+    def _fetch_bank_context(
         self, question: dict, question_type, choices: list[dict]
-    ) -> dict:
+    ) -> tuple[dict, object]:
         extra = dict(self.op_extra)
+        result = None
         if (
             type(self)._bank_reference is AiExamBase._bank_reference
             and "_bank_reference" not in self.__dict__
@@ -358,10 +359,27 @@ class AiExamBase(ABC):
             reference = self._bank_reference(question, question_type, choices)
             if reference:
                 extra["题库参考"] = reference
+        return extra, result
+
+    def _build_prompt_extra(
+        self, question: dict, question_type, choices: list[dict]
+    ) -> dict:
+        extra, _ = self._fetch_bank_context(question, question_type, choices)
         return extra
 
     def _generate_answer(self, question_type: int, question: dict, choices: list[dict]) -> list:
-        extra = self._build_prompt_extra(question, question_type, choices)
+        extra, bank_res = self._fetch_bank_context(question, question_type, choices)
+        by_text = {str(choice["id"]): choice["id"] for choice in choices}
+        if bank_res is not None:
+            direct_ids = self._bank_helper.resolve_direct_options(
+                bank_res, choices, question_type
+            )
+            if direct_ids:
+                resolved = [by_text[str(item)] for item in direct_ids if str(item) in by_text]
+                if resolved:
+                    self._last_ai_provider = "外部题库"
+                    logger.debug(f"外部题库直接命中选项: {resolved}")
+                    return resolved
         prompt = build_answer_prompt(
             question_type,
             question.get("content", ""),
@@ -370,7 +388,6 @@ class AiExamBase(ABC):
             extra,
             max_chars=self.op_extra.get("promptMaxChars"),
         )
-        by_text = {str(choice["id"]): choice["id"] for choice in choices}
         try:
             name, ids = self._llm_breaker.run_fallback_chain(
                 [
@@ -389,7 +406,13 @@ class AiExamBase(ABC):
         return ids
 
     def _generate_fill_answer(self, question: dict) -> list:
-        extra = self._build_prompt_extra(question, 3, [])
+        extra, bank_res = self._fetch_bank_context(question, 3, [])
+        if bank_res is not None:
+            direct_fills = self._bank_helper.resolve_direct_fill(bank_res)
+            if direct_fills:
+                self._last_ai_provider = "外部题库"
+                logger.debug(f"外部题库直接命中填空: {direct_fills}")
+                return direct_fills
         prompt = build_fill_prompt(
             question.get("content", ""),
             self.reference_materials,

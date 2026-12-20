@@ -31,8 +31,11 @@ QUESTION_BANK_SCOPES = (
     "zhidao_exam",
     "ai_homework",
     "ai_exam",
+    "popup_quiz",
 )
 DEFAULT_QUESTION_BANK_SCOPES = ("zhidao_exam", "ai_exam")
+QUESTION_BANK_MODES = ("assist", "direct_first")
+DEFAULT_QUESTION_BANK_MODE = "assist"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Autovisor-QuestionBank/1.0"
@@ -137,6 +140,11 @@ def _extract_ai_flag(payload) -> bool:
     return False
 
 
+def normalize_question_bank_mode(mode) -> str:
+    value = str(mode or "").strip().lower()
+    return value if value in QUESTION_BANK_MODES else DEFAULT_QUESTION_BANK_MODE
+
+
 def _normalize_scopes(scopes) -> frozenset[str] | None:
     if scopes is None:
         return None
@@ -180,6 +188,7 @@ class QuestionBankClient:
         timeout=8.0,
         session=None,
         scopes=None,
+        mode=None,
         max_retries: int = DEFAULT_MAX_RETRIES,
         retry_delay: float = DEFAULT_RETRY_DELAY,
         sleep=None,
@@ -195,6 +204,7 @@ class QuestionBankClient:
         except (TypeError, ValueError):
             self.timeout = 8.0
         self.scopes = _normalize_scopes(scopes)
+        self.mode = normalize_question_bank_mode(mode) if mode is not None else None
         try:
             self.max_retries = max(1, int(max_retries))
         except (TypeError, ValueError):
@@ -492,4 +502,5 @@ class QuestionBankClient:
             proxy=proxy,
             session=session,
             scopes=conf.get("scopes"),
+            mode=conf.get("mode", DEFAULT_QUESTION_BANK_MODE),
         )

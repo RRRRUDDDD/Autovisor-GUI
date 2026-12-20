@@ -212,6 +212,7 @@ mod tests {
                     "zhidao_homework".to_string(),
                     "ai_exam".to_string(),
                 ],
+                question_bank_mode: "direct_first".to_string(),
             },
             ..Default::default()
         };
@@ -236,6 +237,7 @@ mod tests {
             disk["question_bank_scopes"],
             serde_json::json!(["zhidao_homework", "ai_exam"])
         );
+        assert_eq!(disk["question_bank_mode"], "direct_first");
 
         fs::write(
             dir.join("data").join("llm.json"),
@@ -250,6 +252,7 @@ mod tests {
             legacy.llm.question_bank_scopes,
             vec!["zhidao_exam".to_string(), "ai_exam".to_string()]
         );
+        assert_eq!(legacy.llm.question_bank_mode, "assist");
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -489,6 +489,7 @@ LLM_TEMPLATE = {
     "question_bank_token": "",
     "question_bank_url": "https://tk.enncy.cn/query",
     "question_bank_scopes": ["zhidao_exam", "ai_exam"],
+    "question_bank_mode": "assist",
 }
 
 DEFAULT_MIRRORS = {

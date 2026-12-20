@@ -176,6 +176,7 @@ describe('configModel', () => {
     expect(normalizeConfig({}).llm.questionBankToken).toBe('');
     expect(normalizeConfig({}).llm.questionBankUrl).toBe('https://tk.enncy.cn/query');
     expect(normalizeConfig({}).llm.questionBankScopes).toEqual(['zhidao_exam', 'ai_exam']);
+    expect(normalizeConfig({}).llm.questionBankMode).toBe('assist');
     expect(normalizeConfig({}).skipAiFreeExam).toBe(true);
     expect(normalizeConfig({ skipAiFreeExam: false }).skipAiFreeExam).toBe(false);
     expect(normalizeConfig({ skip_ai_free_exam: false }).skipAiFreeExam).toBe(false);
@@ -185,7 +186,8 @@ describe('configModel', () => {
         stream_idle_timeout: 15,
         question_bank_token: '  bank-token  ',
         question_bank_url: '  https://tk.example.com/query  ',
-        question_bank_scopes: ['ai_homework', 'zhidao_exam', 'invalid'],
+        question_bank_scopes: ['ai_homework', 'zhidao_exam', 'popup_quiz', 'invalid'],
+        question_bank_mode: 'DIRECT_FIRST',
       },
     });
     expect(llmOverrides.llm.streamTimeout).toBe(60);
@@ -196,7 +198,15 @@ describe('configModel', () => {
     ).toBe(10);
     expect(llmOverrides.llm.questionBankToken).toBe('bank-token');
     expect(llmOverrides.llm.questionBankUrl).toBe('https://tk.example.com/query');
-    expect(llmOverrides.llm.questionBankScopes).toEqual(['zhidao_exam', 'ai_homework']);
+    expect(llmOverrides.llm.questionBankScopes).toEqual([
+      'zhidao_exam',
+      'ai_homework',
+      'popup_quiz',
+    ]);
+    expect(llmOverrides.llm.questionBankMode).toBe('direct_first');
+    expect(normalizeConfig({ llm: { question_bank_mode: 'unknown' } }).llm.questionBankMode).toBe(
+      'assist'
+    );
     expect(normalizeConfig({ llm: { question_bank_scopes: [] } }).llm.questionBankScopes).toEqual([]);
     expect(cfg.llm).toEqual({
       provider: 'custom',
@@ -212,6 +222,7 @@ describe('configModel', () => {
       questionBankToken: '',
       questionBankUrl: 'https://tk.enncy.cn/query',
       questionBankScopes: ['zhidao_exam', 'ai_exam'],
+      questionBankMode: 'assist',
     });
 
     const claudeCfg = normalizeConfig({

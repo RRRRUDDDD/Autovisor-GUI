@@ -73,13 +73,13 @@ describe('App UI flows', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /做题模式（仅作业\/考试）/ }));
     expect(screen.getByRole('button', { name: '开始刷课' })).toBeTruthy();
 
-    // 4. Navigates to 系统设置, verifies swapped order (答题增强与题库 before 大模型智能答题), moved AI mastery controls, notification, Cookie & history log cards, and toggles dark theme from rail
+    // 4. Navigates to 系统设置, verifies unified 智能答题引擎 before 课程作答策略, moved AI mastery controls, notification, Cookie & history log cards, and toggles dark theme from rail
     fireEvent.click(screen.getByText('系统设置'));
     expect(screen.getByText('AI 答题、浏览器、推送通知与凭证日志')).toBeTruthy();
     const settingsHeadings = screen.getAllByRole('heading', { level: 2 }).map((el) => el.textContent);
     expect(settingsHeadings).toEqual([
-      '答题增强与题库',
-      '大模型智能答题',
+      '智能答题引擎',
+      '课程作答策略',
       '桌面窗口',
       '浏览器与网络',
       '消息推送通知',
@@ -102,7 +102,7 @@ describe('App UI flows', () => {
     await waitFor(() => {
       expect(screen.getByText(/Windows 系统通知发送成功/)).toBeTruthy();
     });
-    expect(screen.getByText('大模型智能答题')).toBeTruthy();
+    expect(screen.getByText('智能答题引擎')).toBeTruthy();
     expect(screen.getByLabelText('模型服务商')).toBeTruthy();
     expect(screen.getByLabelText('接口协议')).toBeTruthy();
     expect(screen.getByLabelText('API Base URL')).toBeTruthy();

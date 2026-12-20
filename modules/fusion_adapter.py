@@ -223,7 +223,7 @@ class FusionAdapter:
 
             llm_selected = 0
             try:
-                if answerer is not None or llm.enabled():
+                if answerer is not None or llm.enabled() or llm.popup_bank_direct_enabled():
                     try:
                         question_roots = await page.query_selector_all(
                             f"{AI_CLASS_EXERCISE_DIALOG} .ques-list .item"

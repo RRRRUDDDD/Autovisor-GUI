@@ -632,8 +632,28 @@ class ZhidaoHomeworkWorker:
 
         if not options and qtype != 3:
             raise ValueError(f"题目 {question.get('eid')} 没有可选项")
-        if self._llm_disabled:
-            return self._fallback_values(question), "随机"
+
+        excluded: list[str] = []
+        candidates: list[dict] = list(options)
+        if qtype in (1, 14):
+            for combo in combos:
+                excluded.extend(item for item in combo if item not in excluded)
+            candidates = [option for option in options if str(option["id"]) not in excluded]
+            if len(candidates) == 1:
+                return [str(candidates[0]["id"])], "排除法"
+            if not candidates:
+                candidates = list(options)
+
+        if qtype == 3:
+            wrong_signatures = {tuple(combo) for combo in combos}
+        else:
+            wrong_signatures = {tuple(sorted(combo)) for combo in combos}
+
+        direct_first = self._bank_helper.is_direct_first()
+        if self._llm_disabled and not direct_first:
+            return self._fallback_values(question, candidates if qtype in (1, 14) else None), "随机"
+
+        bank_res = None
         if (
             type(self)._bank_reference is ZhidaoHomeworkWorker._bank_reference
             and "_bank_reference" not in self.__dict__
@@ -645,15 +665,32 @@ class ZhidaoHomeworkWorker:
             bank_reference = self._bank_reference(question)
             bank_is_ai = None
 
+        if direct_first and bank_res is not None:
+            if qtype == 3:
+                direct_fills = self._bank_helper.resolve_direct_fill(
+                    bank_res, wrong_signatures=wrong_signatures
+                )
+                if direct_fills:
+                    return direct_fills, "外部题库"
+            else:
+                direct_ids = self._bank_helper.resolve_direct_options(
+                    bank_res,
+                    options,
+                    qtype,
+                    excluded=set(excluded) if qtype in (1, 14) else None,
+                    wrong_signatures=wrong_signatures,
+                )
+                if direct_ids:
+                    resolved = [str(item) for item in direct_ids if str(item) in valid_ids]
+                    if qtype in (1, 14) and resolved:
+                        return resolved[:1], "外部题库"
+                    if qtype == 2 and resolved:
+                        return resolved, "外部题库"
+
+        if self._llm_disabled:
+            return self._fallback_values(question, candidates if qtype in (1, 14) else None), "随机"
+
         if qtype in (1, 14):
-            excluded = []
-            for combo in combos:
-                excluded.extend(item for item in combo if item not in excluded)
-            candidates = [option for option in options if str(option["id"]) not in excluded]
-            if len(candidates) == 1:
-                return [str(candidates[0]["id"])], "排除法"
-            if not candidates:
-                candidates = list(options)
             prompt = build_homework_prompt(
                 question,
                 wrong_combos=combos,
@@ -686,10 +723,6 @@ class ZhidaoHomeworkWorker:
             bank_reference=bank_reference,
             bank_is_ai=bank_is_ai,
         )
-        if qtype == 3:
-            wrong_signatures = {tuple(combo) for combo in combos}
-        else:
-            wrong_signatures = {tuple(sorted(combo)) for combo in combos}
         last: tuple[list, str] = ([], "")
         for _attempt in range(ROLLBACK_RETRIES):
             if self._is_cancelled():
@@ -1318,7 +1351,7 @@ class ZhidaoHomeworkWorker:
                 remembered = self._remember_question(question, exam_key, course_id)
                 row = self._merge_row(remembered, existing)
                 values, source = self._answer_question(question, row)
-                if source in ("题库", "随机", "排除法"):
+                if source in ("题库", "外部题库", "随机", "排除法"):
                     if self._wait_sleep(random.uniform(1.5, 3.0)):
                         stats["answered"] = answered
                         logger.warn("知到作业收到取消信号, 提前退出答题循环.")

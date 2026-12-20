@@ -7,7 +7,13 @@ import json
 import re
 
 from modules.llm_client import chat_sync
-from modules.llm_config import _resolve_facade, enabled, provider_label
+from modules.llm_config import (
+    _resolve_facade,
+    enabled,
+    get_runtime_proxy,
+    provider_label,
+    question_bank_conf,
+)
 from modules.logger import Logger
 from modules.text_utils import (
     brief as _text_brief,
@@ -32,22 +38,99 @@ def _sim(a: str, b: str) -> float:
     return _text_similarity(a, b, compact=True)
 
 
-def _build_option_prompt(question_text: str, options: list) -> str:
-    opt_lines = "\n".join(f"{i}. {o}" for i, o in enumerate(options))
+def _popup_bank_enabled() -> bool:
+    try:
+        conf = _resolve_facade("question_bank_conf", question_bank_conf)()
+    except Exception:
+        return False
+    return bool(conf.get("token")) and "popup_quiz" in (conf.get("scopes") or [])
+
+
+def popup_bank_direct_enabled() -> bool:
+    try:
+        conf = _resolve_facade("question_bank_conf", question_bank_conf)()
+    except Exception:
+        return False
     return (
-        "你是网课弹题助手。下面是一道弹题的题目和选项，直接给出正确答案。\n"
-        "只输出正确选项的完整原文，不要解释，不要加标点以外的任何内容。\n\n"
-        f"题目：{question_text}\n\n选项：\n{opt_lines}"
+        bool(conf.get("token"))
+        and "popup_quiz" in (conf.get("scopes") or [])
+        and conf.get("mode") == "direct_first"
     )
 
 
-def _ask_llmSync(question_text: str, options: list) -> str:
+def _query_popup_bank(question_text: str, option_texts: list):
+    """课中弹题场景下查询外部题库（仅当配置了 token 且勾选 popup_quiz 作用域时生效）。"""
+    if not _popup_bank_enabled():
+        return None, None
+    from modules.answer_service import QuestionBankHelper
+
+    with QuestionBankHelper(proxy=get_runtime_proxy(), scope="popup_quiz") as helper:
+        res = helper.query_result(question_text, option_texts, 1)
+        if res is None:
+            return None, None
+        direct_idxs = helper.resolve_direct_options(res, option_texts, 1)
+        if direct_idxs:
+            return direct_idxs[0], res
+        return None, res
+
+
+def _build_option_prompt(
+    question_text: str,
+    options: list,
+    *,
+    bank_reference: str = "",
+    bank_is_ai: bool | None = None,
+) -> str:
+    opt_lines = "\n".join(f"{i}. {o}" for i, o in enumerate(options))
+    bank_block = ""
+    if bank_reference:
+        if bank_is_ai is True:
+            hint = "（来源：题库AI生成，仅供辅助参考，请结合题干重点核实）"
+        elif bank_is_ai is False:
+            hint = "（来源：题库数据库，请结合题干与选项核对后作答）"
+        else:
+            hint = "（仅供参考，请自行判断正确性）"
+        bank_block = f"\n\n【第三方题库参考】{hint}：{bank_reference}"
+    return (
+        "你是网课弹题助手。下面是一道弹题的题目和选项，直接给出正确答案。\n"
+        "只输出正确选项的完整原文，不要解释，不要加标点以外的任何内容。\n\n"
+        f"题目：{question_text}\n\n选项：\n{opt_lines}{bank_block}"
+    )
+
+
+def _ask_llmSync(
+    question_text: str,
+    options: list,
+    *,
+    bank_reference: str = "",
+    bank_is_ai: bool | None = None,
+) -> str:
     fn = _resolve_facade("chat_sync", chat_sync)
-    return fn(_build_option_prompt(question_text, options), json_mode=False)
+    return fn(
+        _build_option_prompt(
+            question_text,
+            options,
+            bank_reference=bank_reference,
+            bank_is_ai=bank_is_ai,
+        ),
+        json_mode=False,
+    )
 
 
-async def _ask_llm(question_text: str, options: list) -> str:
-    return await asyncio.to_thread(_ask_llmSync, question_text, options)
+async def _ask_llm(
+    question_text: str,
+    options: list,
+    *,
+    bank_reference: str = "",
+    bank_is_ai: bool | None = None,
+) -> str:
+    return await asyncio.to_thread(
+        _ask_llmSync,
+        question_text,
+        options,
+        bank_reference=bank_reference,
+        bank_is_ai=bank_is_ai,
+    )
 
 
 def to_indexes(answer, options: list) -> list:
@@ -155,7 +238,27 @@ async def _ask_option_with_fallback(
     ask_fn = _resolve_facade("_ask_llm", _ask_llm)
     log = _log()
 
-    prompt = _build_option_prompt(question_text, option_texts)
+    bank_reference = ""
+    bank_is_ai = None
+    try:
+        direct_idx, bank_res = await asyncio.to_thread(
+            _query_popup_bank, question_text, option_texts
+        )
+    except Exception as exc:
+        log.debug(f"课中弹题外部题库查询降级: {exc}")
+        direct_idx, bank_res = None, None
+    if direct_idx is not None and 0 <= direct_idx < len(option_texts):
+        return direct_idx, 1.0, "外部题库", (bank_res.answer if bank_res else "")
+    if bank_res is not None and bank_res.answer:
+        bank_reference = bank_res.answer
+        bank_is_ai = bank_res.ai
+
+    prompt = _build_option_prompt(
+        question_text,
+        option_texts,
+        bank_reference=bank_reference,
+        bank_is_ai=bank_is_ai,
+    )
 
     if answerer is not None:
         try:
@@ -192,7 +295,15 @@ async def _ask_option_with_fallback(
 
     label = get_label()
     try:
-        answer = await ask_fn(question_text, option_texts)
+        if bank_reference and ask_fn is _ask_llm:
+            answer = await _ask_llm(
+                question_text,
+                option_texts,
+                bank_reference=bank_reference,
+                bank_is_ai=bank_is_ai,
+            )
+        else:
+            answer = await ask_fn(question_text, option_texts)
     except Exception as exc:
         log.warn(f"大模型答题请求失败: {exc}, 回退默认行为.", shift=True)
         log.event(
@@ -378,7 +489,7 @@ async def pick_option(dialog_text: str, option_texts: list, answerer=None) -> in
     """从弹窗文本+选项里选出正确选项下标（优先智慧树 AI，失败回退自定义大模型）。失败/没把握返回 -1。"""
     is_enabled = _resolve_facade("enabled", enabled)
     log = _log()
-    if (answerer is None and not is_enabled()) or not option_texts:
+    if (answerer is None and not is_enabled() and not popup_bank_direct_enabled()) or not option_texts:
         return -1
     if not any(option_texts):
         return -1
@@ -412,7 +523,7 @@ async def answer_with_llm(page, ques, choices, answerer=None) -> bool:
     """对一道弹题用 AI 作答（优先智慧树 AI，失败回退自定义大模型）。成功点击返回 True；未启用/失败返回 False。"""
     is_enabled = _resolve_facade("enabled", enabled)
     log = _log()
-    if (answerer is None and not is_enabled()) or not choices:
+    if (answerer is None and not is_enabled() and not popup_bank_direct_enabled()) or not choices:
         return False
 
     try:

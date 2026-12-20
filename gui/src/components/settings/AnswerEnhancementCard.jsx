@@ -1,152 +1,17 @@
-import { useState } from 'react';
-import { Check, Download, Loader2, PlugZap, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
-import Button from '../ui/Button';
-import Input from '../ui/Input';
+import { Check, Sparkles } from 'lucide-react';
 import Label from '../ui/Label';
 import InfoHint from '../ui/InfoHint';
 import NumberInput from '../ui/NumberInput';
 import Switch from '../ui/Switch';
-import {
-  DEFAULT_QUESTION_BANK_SCOPES,
-  QUESTION_BANK_SCOPES,
-  normalizeQuestionBankScopes,
-} from '../../lib/configModel';
 
 const MASTERY_PRESETS = [80, 90, 100];
 
 export default function AnswerEnhancementCard({
   config,
-  llm,
-  taskRunning,
   updateField,
-  updateLlmField,
   onNumberValidity,
-  onTestQuestionBank,
-  onExportQuestionCache,
-  onImportQuestionCache,
-  onClearQuestionCache,
 }) {
-  const [testingBank, setTestingBank] = useState(false);
-  const [bankResult, setBankResult] = useState(null);
-  const [cacheBusy, setCacheBusy] = useState(false);
-  const [confirmClearCache, setConfirmClearCache] = useState(false);
-
   const showMasteryTarget = config.enableMastery !== false || config.enableExamApi !== false;
-  const activeBankScopes = normalizeQuestionBankScopes(
-    llm.questionBankScopes ?? DEFAULT_QUESTION_BANK_SCOPES
-  );
-
-  const toggleBankScope = (scopeValue) => {
-    const next = activeBankScopes.includes(scopeValue)
-      ? activeBankScopes.filter((item) => item !== scopeValue)
-      : normalizeQuestionBankScopes([...activeBankScopes, scopeValue]);
-    updateLlmField({ questionBankScopes: next });
-  };
-
-  const handleTestQuestionBank = async () => {
-    if (!onTestQuestionBank) return;
-    setTestingBank(true);
-    setConfirmClearCache(false);
-    setBankResult(null);
-    try {
-      const message = await onTestQuestionBank({
-        token: llm.questionBankToken || '',
-        url: llm.questionBankUrl || '',
-        proxy: config.proxy || '',
-      });
-      setBankResult({ type: 'success', message: message || '题库连接正常' });
-    } catch (err) {
-      setBankResult({
-        type: 'error',
-        message: err?.message || String(err) || '题库连通性测试失败',
-      });
-    } finally {
-      setTestingBank(false);
-    }
-  };
-
-  const handleExportCache = async () => {
-    if (!onExportQuestionCache) return;
-    setCacheBusy(true);
-    setConfirmClearCache(false);
-    setBankResult(null);
-    try {
-      const path = await onExportQuestionCache();
-      setBankResult(
-        path
-          ? { type: 'success', message: `题库缓存已导出到 ${path}` }
-          : { type: 'info', message: '已取消导出' }
-      );
-    } catch (err) {
-      setBankResult({
-        type: 'error',
-        message: err?.message || String(err) || '导出题库缓存失败',
-      });
-    } finally {
-      setCacheBusy(false);
-    }
-  };
-
-  const handleImportCache = async () => {
-    if (!onImportQuestionCache) return;
-    setCacheBusy(true);
-    setConfirmClearCache(false);
-    setBankResult(null);
-    try {
-      const result = await onImportQuestionCache();
-      if (!result) {
-        setBankResult({ type: 'info', message: '已取消导入' });
-      } else {
-        const zhidao = result.zhidao_questions ?? result.zhidaoQuestions;
-        const ai = result.ai_questions ?? result.aiQuestions;
-        const parts = [
-          zhidao != null ? `知到题 ${zhidao} 条` : '',
-          ai != null ? `AI 题 ${ai} 条` : '',
-        ].filter(Boolean);
-        setBankResult({
-          type: 'success',
-          message: parts.length ? `题库缓存导入完成：${parts.join('，')}` : '题库缓存导入完成',
-        });
-      }
-    } catch (err) {
-      setBankResult({
-        type: 'error',
-        message: err?.message || String(err) || '导入题库缓存失败',
-      });
-    } finally {
-      setCacheBusy(false);
-    }
-  };
-
-  const handleClearCache = async () => {
-    if (!onClearQuestionCache) return;
-    setCacheBusy(true);
-    setConfirmClearCache(false);
-    setBankResult(null);
-    try {
-      const result = await onClearQuestionCache();
-      const zhidao = Number(result?.zhidao_questions || 0);
-      const ai = Number(result?.ai_questions || 0);
-      const jsonFiles = Number(result?.json_files || 0);
-      const parts = [
-        zhidao > 0 ? `知到题 ${zhidao} 条` : '',
-        ai > 0 ? `AI 题 ${ai} 条` : '',
-        jsonFiles > 0 ? `快照文件 ${jsonFiles} 个` : '',
-      ].filter(Boolean);
-      setBankResult(
-        parts.length
-          ? { type: 'success', message: `题库缓存已清理：${parts.join('，')}` }
-          : { type: 'info', message: '题库缓存已为空，无需清理' }
-      );
-    } catch (err) {
-      setBankResult({
-        type: 'error',
-        message: err?.message || String(err) || '清理题库缓存失败',
-      });
-    } finally {
-      setCacheBusy(false);
-    }
-  };
 
   return (
     <section className="flex flex-col rounded-[24px] bg-surface-container-low p-6 lg:col-span-2">
@@ -156,9 +21,9 @@ export default function AnswerEnhancementCard({
             <Sparkles className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
-            <h2 className="text-base font-semibold text-on-surface">答题增强与题库</h2>
+            <h2 className="text-base font-semibold text-on-surface">课程作答策略</h2>
             <p className="text-xs text-on-surface-variant">
-              知到作业/考试接口、AI 智慧课答题策略、课中弹题、PPT 参考与第三方题库（写入 config.ini 与 data/llm.json）
+              知到作业/考试接口接管、错题重做、课中弹题、PPT 课件辅助与 AI 智慧课掌握度目标（写入 config.ini）
             </p>
           </div>
         </div>
@@ -182,7 +47,7 @@ export default function AnswerEnhancementCard({
               checked={config.enableFormalExamApi !== false}
               onChange={(enableFormalExamApi) => updateField({ enableFormalExamApi })}
               label="接管知到正式考试接口"
-              description="交卷仍受大模型设置中的「测验 / 作业自动提交」控制"
+              description="交卷受上方「智能答题引擎」中的「测验 / 作业自动提交」控制"
             />
             <Switch
               id="forceRedoAnswered"
@@ -230,14 +95,14 @@ export default function AnswerEnhancementCard({
               checked={config.enablePopupIntercept !== false}
               onChange={(enablePopupIntercept) => updateField({ enablePopupIntercept })}
               label="课中弹题接口拦截"
-              description="只读监听官方 AI 弹题响应，未命中时静默回退大模型"
+              description="只读监听官方 AI 弹题响应，未命中时静默回退智能答题引擎"
             />
             <Switch
               id="enableZhidaoQuiz"
               checked={config.enableZhidaoQuiz !== false}
               onChange={(enableZhidaoQuiz) => updateField({ enableZhidaoQuiz })}
               label="课中弹题优先用智慧树 AI"
-              description="自动答题时先试智慧树 AI，失败回退所配置的大模型"
+              description="自动答题时先试智慧树 AI，失败回退所配置的智能答题引擎"
             />
             <Switch
               id="enablePptReference"
@@ -327,150 +192,6 @@ export default function AnswerEnhancementCard({
               label="复习 / 模拟考试接口作答"
               description="捕获新打开的复习、模拟考试页并直接作答交卷（默认关闭，正式考试请勿开启）"
             />
-          </div>
-        </div>
-
-        <div className="space-y-3 border-t border-outline-variant/60 pt-4">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-on-surface-variant">
-            第三方题库与本地缓存
-          </h3>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="llmQuestionBankToken">第三方题库 Token（可选）</Label>
-              <Input
-                id="llmQuestionBankToken"
-                value={llm.questionBankToken || ''}
-                onChange={(e) => updateLlmField({ questionBankToken: e.target.value })}
-                placeholder="留空则不启用第三方题库"
-                className="font-mono text-xs"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="llmQuestionBankUrl">题库查询地址</Label>
-              <Input
-                id="llmQuestionBankUrl"
-                value={llm.questionBankUrl || ''}
-                onChange={(e) => updateLlmField({ questionBankUrl: e.target.value })}
-                placeholder="https://tk.enncy.cn/query"
-                className="font-mono text-xs"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label>外部题库生效范围</Label>
-            <p className="text-[11px] leading-relaxed text-on-surface-variant">
-              默认仅在知到考试与 AI 考试启用，避免可重做的平时作业消耗付费题库次数
-            </p>
-            <div className="flex flex-wrap gap-1.5 pt-0.5">
-              {QUESTION_BANK_SCOPES.map((scope) => {
-                const active = activeBankScopes.includes(scope.value);
-                return (
-                  <button
-                    key={scope.value}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => toggleBankScope(scope.value)}
-                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors ease-m3 ${
-                      active
-                        ? 'bg-secondary-container text-on-secondary-container'
-                        : 'border border-outline/50 bg-transparent text-on-surface-variant hover:bg-on-surface/[0.06]'
-                    }`}
-                  >
-                    {active && <Check className="h-3 w-3" strokeWidth={2.8} />}
-                    {scope.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3 pt-1">
-            <Button
-              type="button"
-              variant="tonal"
-              size="sm"
-              onClick={handleTestQuestionBank}
-              disabled={testingBank || !String(llm.questionBankToken || '').trim()}
-            >
-              {testingBank ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              {testingBank ? '测试中...' : '测试题库连通性'}
-            </Button>
-            <Button
-              type="button"
-              variant="tonal"
-              size="sm"
-              onClick={handleExportCache}
-              disabled={cacheBusy}
-            >
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              导出题库缓存
-            </Button>
-            <Button
-              type="button"
-              variant="tonal"
-              size="sm"
-              onClick={handleImportCache}
-              disabled={cacheBusy || taskRunning}
-            >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-              导入题库缓存
-            </Button>
-            {confirmClearCache ? (
-              <>
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="sm"
-                  onClick={handleClearCache}
-                  disabled={cacheBusy || taskRunning}
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  确认清理缓存
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setConfirmClearCache(false)}
-                  disabled={cacheBusy}
-                >
-                  取消
-                </Button>
-              </>
-            ) : (
-              <Button
-                type="button"
-                variant="destructive-tonal"
-                size="sm"
-                onClick={() => {
-                  setBankResult(null);
-                  setConfirmClearCache(true);
-                }}
-                disabled={cacheBusy || taskRunning}
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                清理题库缓存
-              </Button>
-            )}
-            {bankResult && (
-              <p
-                role={bankResult.type === 'error' ? 'alert' : 'status'}
-                className={`text-xs font-medium ${
-                  bankResult.type === 'error'
-                    ? 'text-error'
-                    : bankResult.type === 'info'
-                      ? 'text-on-surface-variant'
-                      : 'text-success'
-                }`}
-              >
-                {bankResult.message}
-              </p>
-            )}
           </div>
         </div>
       </div>

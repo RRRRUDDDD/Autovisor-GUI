@@ -370,7 +370,7 @@ class ZhidaoExamWorker(ZhidaoHomeworkWorker):
                 raise RuntimeError(
                     f"题目 {question.get('eid')} 未生成有效答案(来源: {source}), 停止继续作答"
                 )
-            if source in ("题库", "随机", "排除法"):
+            if source in ("题库", "外部题库", "随机", "排除法"):
                 if self._wait_sleep(random.uniform(1.5, 3.0)):
                     logger.warn("知到正式考试收到取消信号, 提前退出答题循环.")
                     return stats

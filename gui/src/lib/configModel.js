@@ -77,10 +77,34 @@ export const QUESTION_BANK_SCOPES = [
   { value: 'zhidao_exam', label: '知到考试' },
   { value: 'ai_homework', label: 'AI 作业' },
   { value: 'ai_exam', label: 'AI 考试' },
+  { value: 'popup_quiz', label: '课中弹题' },
 ];
 
 const VALID_QUESTION_BANK_SCOPES = QUESTION_BANK_SCOPES.map((item) => item.value);
 export const DEFAULT_QUESTION_BANK_SCOPES = ['zhidao_exam', 'ai_exam'];
+
+export const QUESTION_BANK_MODES = [
+  {
+    value: 'assist',
+    label: '题库辅助大模型',
+    shortLabel: '题库参考',
+    description: '题库命中后注入提示词，由大模型结合题干、选项与课件复核裁决，准确率最高',
+  },
+  {
+    value: 'direct_first',
+    label: '题库优先直出',
+    shortLabel: '题库直出',
+    description: '命中题库原题且唯一匹配选项时直接作答、节省 Token；未命中或不确定时回退大模型',
+  },
+];
+
+const VALID_QUESTION_BANK_MODES = new Set(QUESTION_BANK_MODES.map((item) => item.value));
+export const DEFAULT_QUESTION_BANK_MODE = 'assist';
+
+export function normalizeQuestionBankMode(raw) {
+  const value = String(raw || '').trim().toLowerCase();
+  return VALID_QUESTION_BANK_MODES.has(value) ? value : DEFAULT_QUESTION_BANK_MODE;
+}
 
 export function normalizeQuestionBankScopes(raw) {
   if (raw === undefined || raw === null) {
@@ -116,6 +140,7 @@ export function defaultLlmConfig() {
     questionBankToken: '',
     questionBankUrl: 'https://tk.enncy.cn/query',
     questionBankScopes: [...DEFAULT_QUESTION_BANK_SCOPES],
+    questionBankMode: DEFAULT_QUESTION_BANK_MODE,
   };
 }
 
@@ -346,6 +371,9 @@ export function normalizeConfig(raw) {
       String(rawLlm.questionBankUrl ?? rawLlm.question_bank_url ?? '').trim() ||
       'https://tk.enncy.cn/query',
     questionBankScopes: normalizeQuestionBankScopes(rawBankScopes),
+    questionBankMode: normalizeQuestionBankMode(
+      rawLlm.questionBankMode ?? rawLlm.question_bank_mode
+    ),
   };
 
   return {

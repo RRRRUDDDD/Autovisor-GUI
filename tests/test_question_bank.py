@@ -814,5 +814,233 @@ class HomeworkWorkerBankTests(unittest.TestCase):
         self.assertIsNone(legacy_res.ai)
 
 
+class UnifiedAnswerPipelineTests(unittest.TestCase):
+    def test_llm_config_normalizes_mode_and_popup_quiz_scope(self):
+        conf = llm.normalize_conf(
+            {
+                "question_bank_token": "tok",
+                "question_bank_mode": "DIRECT_FIRST",
+                "question_bank_scopes": ["popup_quiz", "zhidao_exam", "unknown"],
+            }
+        )
+        self.assertEqual(conf["question_bank_mode"], "direct_first")
+        self.assertEqual(conf["question_bank_scopes"], ["zhidao_exam", "popup_quiz"])
+        self.assertEqual(
+            llm.normalize_conf({"question_bank_mode": "bad"})["question_bank_mode"],
+            "assist",
+        )
+
+    def test_match_bank_options_and_fill_safety_rules(self):
+        from modules.answer_service import match_bank_fill, match_bank_options
+
+        opts = [
+            {"id": 101, "content": "<p>自西向东</p>"},
+            {"id": 102, "content": "<p>自东向西</p>"},
+            {"id": 103, "content": "<p>自南向北</p>"},
+        ]
+        # 数据库原题精确命中
+        self.assertEqual(
+            match_bank_options(qb.QuestionBankResult("自西向东", ai=False), opts, 1),
+            [101],
+        )
+        # 裸字母拒绝直出（防止选项乱序误选）
+        self.assertIsNone(
+            match_bank_options(qb.QuestionBankResult("A", ai=False), opts, 1)
+        )
+        # 题库 AI 生成与未知来源拒绝直出
+        self.assertIsNone(
+            match_bank_options(qb.QuestionBankResult("自西向东", ai=True), opts, 1)
+        )
+        self.assertIsNone(
+            match_bank_options(qb.QuestionBankResult("自西向东", ai=None), opts, 1)
+        )
+        # 已知错题拒绝直出
+        self.assertIsNone(
+            match_bank_options(
+                qb.QuestionBankResult("自西向东", ai=False),
+                opts,
+                1,
+                excluded={"101"},
+            )
+        )
+        # 判断题按极性匹配
+        judge_opts = [{"id": 1, "content": "正确"}, {"id": 2, "content": "错误"}]
+        self.assertEqual(
+            match_bank_options(qb.QuestionBankResult("×", ai=False), judge_opts, 14),
+            [2],
+        )
+        # 多选题要求全部片段命中；任一片段无法匹配则整体放弃直出
+        self.assertEqual(
+            match_bank_options(
+                qb.QuestionBankResult("自西向东\n自南向北", ai=False), opts, 2
+            ),
+            [101, 103],
+        )
+        self.assertIsNone(
+            match_bank_options(
+                qb.QuestionBankResult("自西向东\n不存在选项", ai=False), opts, 2
+            )
+        )
+        # 填空题
+        self.assertEqual(
+            match_bank_fill(qb.QuestionBankResult("牛顿第一定律#惯性", ai=False)),
+            ["牛顿第一定律", "惯性"],
+        )
+        self.assertIsNone(
+            match_bank_fill(qb.QuestionBankResult("暂无答案", ai=False))
+        )
+        self.assertIsNone(
+            match_bank_fill(
+                qb.QuestionBankResult("牛顿第一定律", ai=False),
+                wrong_signatures={("牛顿第一定律",)},
+            )
+        )
+
+    def test_homework_worker_direct_first_skips_llm_and_falls_back_on_ai_or_wrong(self):
+        responses = []
+
+        def handler(url, kwargs):
+            if url.endswith("/info"):
+                return _Response({"code": 1, "data": {"times": 10}})
+            return _Response(responses.pop(0))
+
+        session = _Session(handler)
+        client = qb.QuestionBankClient(
+            token=TOKEN,
+            query_url="https://bank.example/query",
+            session=session,
+            scopes=["zhidao_homework", "zhidao_exam"],
+            mode="direct_first",
+            retry_delay=0.0,
+        )
+
+        # 1. 数据库原题直出：即使没有大模型也能直接作答
+        responses.append({"code": 1, "data": {"answer": "自西向东", "times": 9, "ai": False}})
+        worker = ZhidaoHomeworkWorker(
+            None,
+            course_id="course",
+            store=object(),
+            answerer=lambda _: self.fail("direct_first 精确命中时不应调用 LLM"),
+            question_bank=client,
+            sleep=lambda _: None,
+        )
+        worker._llm_disabled = True
+        ids, source = worker._answer_question(HOMEWORK_QUESTION, None)
+        self.assertEqual(ids, ["21"])
+        self.assertEqual(source, "外部题库")
+
+        # 2. 题库返回 ai=True 时不直出，自动注入参考并回退大模型复核
+        responses.append({"code": 1, "data": {"answer": "自西向东", "times": 8, "ai": True}})
+        prompts = []
+        worker_llm = ZhidaoHomeworkWorker(
+            None,
+            course_id="course",
+            store=object(),
+            answerer=lambda p: (prompts.append(p), '```answer\n[{"id": 21}]\n```')[1],
+            question_bank=client,
+            sleep=lambda _: None,
+        )
+        ids, source = worker_llm._answer_question(HOMEWORK_QUESTION, None)
+        self.assertEqual(ids, ["21"])
+        self.assertEqual(source, "AI")
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("题库AI生成", prompts[0])
+
+    def test_ai_exam_direct_first_handles_options_and_fill_without_double_query(self):
+        calls = []
+
+        def handler(url, kwargs):
+            calls.append(url)
+            if url.endswith("/info"):
+                return _Response({"code": 1, "data": {"times": 10}})
+            if "填空" in kwargs["params"]["title"]:
+                return _Response({"code": 1, "data": {"answer": "光速", "times": 8, "ai": False}})
+            return _Response({"code": 1, "data": {"answer": "4", "times": 9, "ai": False}})
+
+        session = _Session(handler)
+        client = qb.QuestionBankClient(
+            token=TOKEN,
+            query_url="https://bank.example/query",
+            session=session,
+            scopes=["ai_exam"],
+            mode="direct_first",
+            retry_delay=0.0,
+        )
+        exam = AiFormalExamCtx(_DummyApi(), "course", "k1", "t1", "p1", question_bank=client)
+        exam.zhidao_answerer = _CapturingAnswerer([11])
+        exam.deepseek_answerer = _CapturingAnswerer([11])
+
+        ids = exam._generate_answer(
+            1,
+            {"content": "2 + 2 = ?"},
+            [{"id": 11, "content": "3"}, {"id": 12, "content": "4"}],
+        )
+        self.assertEqual(ids, [12])
+        self.assertEqual(exam._last_ai_provider, "外部题库")
+        self.assertEqual(exam.zhidao_answerer.prompts, [])
+        self.assertEqual(exam.deepseek_answerer.prompts, [])
+
+        fills = exam._generate_fill_answer({"content": "填空：真空中最快速度是____"})
+        self.assertEqual(fills, ["光速"])
+        self.assertEqual(exam._last_ai_provider, "外部题库")
+        query_calls = [u for u in calls if u.endswith("/query")]
+        self.assertEqual(len(query_calls), 2)
+
+
+class PopupQuizBankTests(unittest.IsolatedAsyncioTestCase):
+    async def test_popup_pick_option_direct_first_without_llm(self):
+        fake_res = qb.QuestionBankResult(answer="自西向东", ai=False)
+
+        with (
+            patch("modules.llm.enabled", return_value=False),
+            patch(
+                "modules.llm.question_bank_conf",
+                return_value={
+                    "token": TOKEN,
+                    "url": "https://bank.example/query",
+                    "scopes": ["popup_quiz"],
+                    "mode": "direct_first",
+                },
+            ),
+            patch(
+                "modules.quiz_llm._query_popup_bank",
+                return_value=(0, fake_res),
+            ),
+        ):
+            idx = await llm.pick_option("地球自转方向", ["自西向东", "自东向西"])
+            self.assertEqual(idx, 0)
+
+    async def test_popup_pick_option_assist_mode_injects_reference_into_llm(self):
+        fake_res = qb.QuestionBankResult(answer="自西向东", ai=False)
+        captured_prompts = []
+
+        def fake_chat(prompt, json_mode=False):
+            captured_prompts.append(prompt)
+            return "自西向东"
+
+        with (
+            patch("modules.llm.enabled", return_value=True),
+            patch("modules.llm.chat_sync", side_effect=fake_chat),
+            patch(
+                "modules.llm.question_bank_conf",
+                return_value={
+                    "token": TOKEN,
+                    "url": "https://bank.example/query",
+                    "scopes": ["popup_quiz"],
+                    "mode": "assist",
+                },
+            ),
+            patch(
+                "modules.quiz_llm._query_popup_bank",
+                return_value=(None, fake_res),
+            ),
+        ):
+            idx = await llm.pick_option("地球自转方向", ["自西向东", "自东向西"])
+            self.assertEqual(idx, 0)
+            self.assertEqual(len(captured_prompts), 1)
+            self.assertIn("【第三方题库参考】", captured_prompts[0])
+            self.assertIn("自西向东", captured_prompts[0])
+
+
 if __name__ == "__main__":
     unittest.main()

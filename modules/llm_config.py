@@ -80,8 +80,11 @@ QUESTION_BANK_SCOPES = (
     "zhidao_exam",
     "ai_homework",
     "ai_exam",
+    "popup_quiz",
 )
 DEFAULT_QUESTION_BANK_SCOPES = ["zhidao_exam", "ai_exam"]
+QUESTION_BANK_MODES = ("assist", "direct_first")
+DEFAULT_QUESTION_BANK_MODE = "assist"
 
 DEFAULT_CONF = {
     "provider": "deepseek",
@@ -97,6 +100,7 @@ DEFAULT_CONF = {
     "question_bank_token": "",
     "question_bank_url": "https://tk.enncy.cn/query",
     "question_bank_scopes": list(DEFAULT_QUESTION_BANK_SCOPES),
+    "question_bank_mode": DEFAULT_QUESTION_BANK_MODE,
 }
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
@@ -329,6 +333,9 @@ def normalize_conf(raw: dict | None) -> dict:
     else:
         raw_scopes = None
     question_bank_scopes = normalize_question_bank_scopes(raw_scopes)
+    question_bank_mode = normalize_question_bank_mode(
+        src.get("question_bank_mode", src.get("questionBankMode"))
+    )
     return {
         "provider": provider,
         "api_format": api_format,
@@ -343,6 +350,7 @@ def normalize_conf(raw: dict | None) -> dict:
         "question_bank_token": question_bank_token,
         "question_bank_url": question_bank_url,
         "question_bank_scopes": question_bank_scopes,
+        "question_bank_mode": question_bank_mode,
     }
 
 
@@ -397,13 +405,20 @@ def normalize_question_bank_scopes(
     return [scope for scope in QUESTION_BANK_SCOPES if scope in allowed]
 
 
+def normalize_question_bank_mode(raw, *, default: str = DEFAULT_QUESTION_BANK_MODE) -> str:
+    """归一化外部题库协作模式（assist / direct_first）。"""
+    value = str(raw or "").strip().lower()
+    return value if value in QUESTION_BANK_MODES else default
+
+
 def question_bank_conf() -> dict:
-    """返回外部题库的 token、查询地址与生效作用域; token 为空表示未启用."""
+    """返回外部题库的 token、查询地址、生效作用域与协作模式; token 为空表示未启用."""
     c = _resolve_facade("_conf", _conf)()
     return {
         "token": c.get("question_bank_token", ""),
         "url": c.get("question_bank_url", DEFAULT_CONF["question_bank_url"]),
         "scopes": normalize_question_bank_scopes(c.get("question_bank_scopes")),
+        "mode": normalize_question_bank_mode(c.get("question_bank_mode")),
     }
 
 
