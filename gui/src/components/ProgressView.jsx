@@ -21,6 +21,7 @@ import {
 import Button from './ui/Button';
 import ExecutionLog from './ExecutionLog';
 import { ScheduledShutdownBanner, ShutdownStatusText } from './ShutdownBanner';
+import { formatAutoHideDuration } from '../lib/configModel';
 import { diagnoseAttention, diagnoseRunError } from '../lib/errorDiagnosis';
 import { useRunState } from '../lib/runStateStore';
 import { tauriApi } from '../lib/tauriApi';
@@ -68,6 +69,7 @@ const MODE_LABELS = {
 const ProgressView = memo(function ProgressView({
   runState: runStateProp,
   config,
+  runtime,
   onBack,
   onStop,
   onRestart,
@@ -82,10 +84,17 @@ const ProgressView = memo(function ProgressView({
 }) {
   const storeRunState = useRunState();
   const runState = runStateProp !== undefined ? runStateProp : storeRunState;
+  const isWindows = !runtime?.platform || runtime.platform === 'windows';
   const [stopConfirming, setStopConfirming] = useState(false);
   const [showErrorDetail, setShowErrorDetail] = useState(false);
-  const [windowState, setWindowState] = useState({ available: false, hidden: false });
+  const [windowState, setWindowState] = useState(() => ({
+    available: false,
+    supported: isWindows,
+    hidden: false,
+    foreground: false,
+  }));
   const [windowBusy, setWindowBusy] = useState(false);
+  const [windowError, setWindowError] = useState('');
   const stopConfirmTimer = useRef(null);
 
   const status = runState?.status || 'idle';
@@ -93,18 +102,37 @@ const ProgressView = memo(function ProgressView({
   const effectiveStopping = stopping || isStoppingState;
   const running = status === 'running' || isStoppingState;
   const isReviewMode = runState?.mode === 'study' && Boolean(runState?.reviewMode);
-  const terminal = ['completed', 'error', 'cancelled', 'time_limit'].includes(status);
+  const terminal = ['completed', 'error', 'cancelled', 'stopped', 'time_limit'].includes(status);
   const logs = runState?.logs || EMPTY_LOGS;
   const hasLogs = logs.length > 0;
+  const hasCriticalFailure = Boolean(
+    runState?.criticalFailure === true ||
+      (typeof runState?.criticalFailure === 'string' && runState.criticalFailure.trim())
+  );
+  const criticalFailureText =
+    String(
+      runState?.criticalFailureReason ||
+        (typeof runState?.criticalFailure === 'string' ? runState.criticalFailure : '') ||
+        runState?.attentionMessage ||
+        runState?.needsAttention ||
+        ''
+    ).trim() || '正式考试存在未完成或异常项，请人工检查';
   const errorDiagnosis = useMemo(() => diagnoseRunError(runState), [runState]);
   const attentionInfo = useMemo(
     () => (status === 'running' ? diagnoseAttention(runState?.needsAttention) : null),
     [status, runState?.needsAttention]
   );
+  const windowSupported = isWindows && windowState.supported !== false;
 
   useEffect(() => {
-    if (!running) {
-      setWindowState({ available: false, hidden: false });
+    if (!running || !isWindows) {
+      setWindowState({
+        available: false,
+        supported: isWindows,
+        hidden: false,
+        foreground: false,
+      });
+      setWindowError('');
       return undefined;
     }
     let cancelled = false;
@@ -114,7 +142,9 @@ const ProgressView = memo(function ProgressView({
         if (!cancelled && state) {
           setWindowState({
             available: Boolean(state.available),
+            supported: state.supported !== false,
             hidden: Boolean(state.hidden),
+            foreground: Boolean(state.foreground),
           });
         }
       } catch {
@@ -127,22 +157,31 @@ const ProgressView = memo(function ProgressView({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [running]);
+  }, [running, isWindows]);
 
   const togglePlaybackWindow = useCallback(async () => {
-    if (windowBusy || !windowState.available) return;
+    if (windowBusy || !windowSupported || !windowState.available) return;
     setWindowBusy(true);
+    setWindowError('');
     try {
       const state = await tauriApi.browserWindow(windowState.hidden ? 'show' : 'hide');
       if (state) {
-        setWindowState({ available: Boolean(state.available), hidden: Boolean(state.hidden) });
+        setWindowState({
+          available: Boolean(state.available),
+          supported: state.supported !== false,
+          hidden: Boolean(state.hidden),
+          foreground: Boolean(state.foreground),
+        });
+        if (state.ok === false) {
+          setWindowError(state.error || '切换播放窗口失败，请重试');
+        }
       }
-    } catch {
-      /* 忽略瞬态失败, 下一轮轮询会纠正 */
+    } catch (err) {
+      setWindowError(err?.message || String(err) || '切换播放窗口失败，请重试');
     } finally {
       setWindowBusy(false);
     }
-  }, [windowBusy, windowState.available, windowState.hidden]);
+  }, [windowBusy, windowSupported, windowState.available, windowState.hidden]);
 
   useEffect(() => {
     return () => {
@@ -215,6 +254,13 @@ const ProgressView = memo(function ProgressView({
               icon: Play,
             };
       case 'completed':
+        if (hasCriticalFailure) {
+          return {
+            text: '已完成（考试异常）',
+            badgeCls: 'bg-warning-container text-on-warning-container',
+            icon: AlertCircle,
+          };
+        }
         return {
           text: '已完成',
           badgeCls: 'bg-success-container text-on-success-container',
@@ -232,6 +278,7 @@ const ProgressView = memo(function ProgressView({
           badgeCls: 'bg-error-container text-on-error-container',
           icon: AlertCircle,
         };
+      case 'stopped':
       case 'cancelled':
         return {
           text: '已停止',
@@ -371,8 +418,26 @@ const ProgressView = memo(function ProgressView({
         </div>
       )}
 
+      {/* 正式考试关键异常持久提醒（任务完成或停止后仍保留） */}
+      {hasCriticalFailure && (
+        <div
+          role="alert"
+          aria-label="正式考试异常提醒"
+          className="flex items-start gap-3 rounded-[24px] bg-warning-container px-5 py-4 text-sm text-on-warning-container animate-fade-in"
+        >
+          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+          <div className="min-w-0 space-y-1">
+            <p className="font-semibold">正式考试存在未完成或异常项，请及时人工检查</p>
+            <p className="text-[13px] leading-relaxed opacity-95">{criticalFailureText}</p>
+            <p className="text-xs leading-relaxed opacity-80">
+              为避免漏考或误关机，请检查浏览器考试页面及下方执行日志，确认作答与交卷状态。
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* 需要用户介入提醒 */}
-      {attentionInfo && (
+      {attentionInfo && (!hasCriticalFailure || attentionInfo.message !== criticalFailureText) && (
         <div
           role="alert"
           className="flex items-start gap-3 rounded-[24px] bg-warning-container px-5 py-4 text-sm text-on-warning-container animate-fade-in"
@@ -563,7 +628,9 @@ const ProgressView = memo(function ProgressView({
                   status === 'error'
                     ? 'bg-error'
                     : status === 'completed'
-                      ? 'bg-success'
+                      ? hasCriticalFailure
+                        ? 'bg-warning'
+                        : 'bg-success'
                       : 'bg-primary'
                 }`}
                 style={{ width: `${status === 'completed' ? 100 : lessonPct}%` }}
@@ -573,9 +640,14 @@ const ProgressView = memo(function ProgressView({
               {runState?.progressDesc || '课时播放进度'}
             </p>
 
-            {/* 掌握度达标进度：避免"学习进度 100%"被误读成整门课完成 */}
+            {/* 掌握度达标进度：仅在 AI 智慧课（非复习模式）或已有掌握度统计时显示 */}
             {(() => {
               const total = Number(runState?.masteryTotal || 0);
+              const isStudyMode = !runState?.mode || runState.mode === 'study';
+              const showMasteryProgress =
+                (isStudyMode && runState?.catalogType === 'ai-smart' && !isReviewMode) ||
+                total > 0;
+              if (!showMasteryProgress) return null;
               const done = Number(runState?.masteryDone || 0);
               const percent = Number(runState?.masteryPercent || 0);
               const average = runState?.masteryAverage;
@@ -653,42 +725,58 @@ const ProgressView = memo(function ProgressView({
               </div>
             )}
 
-            {/* 播放窗口可见性: 不上 GUI 也能用 Ctrl+Alt+H 切换 */}
-            {running && (
-              <div className="mt-4 space-y-1.5">
-                <div className="flex items-center justify-between gap-2 rounded-2xl bg-surface-container px-3.5 py-2.5">
-                  <span className="flex min-w-0 items-center gap-2 text-xs text-on-surface-variant">
-                    <MonitorPlay className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="truncate">
-                      播放窗口 ·{' '}
-                      <strong className="font-semibold text-on-surface">
-                        {windowState.hidden ? '屏幕外' : '前台'}
-                      </strong>
+            {/* 播放窗口可见性（仅 Windows 支持）: 不上 GUI 也能用 Ctrl+Alt+H 切换 */}
+            {running && windowSupported && (() => {
+              const autoHideDuration = formatAutoHideDuration(config?.autoHideOnBlurSeconds);
+              return (
+                <div className="mt-4 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 rounded-2xl bg-surface-container px-3.5 py-2.5">
+                    <span className="flex min-w-0 items-center gap-2 text-xs text-on-surface-variant">
+                      <MonitorPlay className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span className="truncate">
+                        {windowState.available ? (
+                          <>
+                            播放窗口 ·{' '}
+                            <strong className="font-semibold text-on-surface">
+                              {windowState.hidden ? '屏幕外' : '前台'}
+                            </strong>
+                          </>
+                        ) : (
+                          '播放窗口 · 等待浏览器就绪'
+                        )}
+                      </span>
                     </span>
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="tonal"
-                    onClick={() => void togglePlaybackWindow()}
-                    disabled={!windowState.available || windowBusy}
-                  >
-                    {windowBusy ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <MonitorPlay className="h-3.5 w-3.5" aria-hidden="true" />
+                    {windowState.available && (
+                      <Button
+                        size="sm"
+                        variant="tonal"
+                        onClick={() => void togglePlaybackWindow()}
+                        disabled={windowBusy}
+                      >
+                        {windowBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <MonitorPlay className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        {windowState.hidden ? '显示窗口' : '移出屏幕'}
+                      </Button>
                     )}
-                    {windowState.hidden ? '显示窗口' : '移出屏幕'}
-                  </Button>
+                  </div>
+                  <p className="px-1 text-[11px] leading-relaxed text-on-surface-variant">
+                    {autoHideDuration
+                      ? `失焦且窗口不可见 ${autoHideDuration}后自动移出`
+                      : '不会自动移出'}
+                    <span className="mx-1.5 opacity-60">·</span>
+                    快捷键 Ctrl+Alt+H 随时切换
+                  </p>
+                  {windowError && (
+                    <p role="alert" className="px-1 text-[11px] font-medium text-error">
+                      {windowError}
+                    </p>
+                  )}
                 </div>
-                <p className="px-1 text-[11px] leading-relaxed text-on-surface-variant">
-                  {Number(config?.autoHideOnBlurSeconds) > 0
-                    ? `失焦且窗口不可见 ${Math.round(Number(config.autoHideOnBlurSeconds) / 60)} 分钟后自动移出`
-                    : '不会自动移出'}
-                  <span className="mx-1.5 opacity-60">·</span>
-                  快捷键 Ctrl+Alt+H 随时切换
-                </p>
-              </div>
-            )}
+              );
+            })()}
 
             {/* 侧栏摘要：有异常时引导查看顶部诊断卡片 */}
             {errorDiagnosis && (

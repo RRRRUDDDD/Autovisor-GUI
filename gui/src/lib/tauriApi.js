@@ -3,6 +3,32 @@ import { listen } from '@tauri-apps/api/event';
 import { defaultConfig } from './configModel';
 import { getLlmProvider, isLocalLlmEndpoint } from './llmProviders';
 
+export function normalizeRunState(raw) {
+  if (!raw || typeof raw !== 'object') return raw;
+  if (raw.__delta === 'log') return raw;
+  const rawFlag = raw.criticalFailure;
+  const hasStringFlag = typeof rawFlag === 'string' && rawFlag.trim().length > 0;
+  const criticalFailure = Boolean(hasStringFlag || rawFlag === true);
+  const criticalFailureReason = String(
+    raw.criticalFailureReason || (hasStringFlag ? rawFlag.trim() : '')
+  ).trim();
+  if (raw.__delta === 'state') {
+    if (!('criticalFailure' in raw) && !('criticalFailureReason' in raw)) {
+      return raw;
+    }
+    return {
+      ...raw,
+      criticalFailure,
+      criticalFailureReason,
+    };
+  }
+  return {
+    ...raw,
+    criticalFailure,
+    criticalFailureReason,
+  };
+}
+
 export function isTauriEnv() {
   return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
 }
@@ -95,6 +121,8 @@ const mockState = {
     courseElapsedMin: 0,
     completedLessons: [],
     needsAttention: '',
+    criticalFailure: false,
+    criticalFailureReason: '',
     errorMessage: '',
     logFilePath: '',
     logs: [],
@@ -257,6 +285,10 @@ async function call(cmd, args = {}) {
         startedAt: Date.now() / 1000,
         finishedAt: null,
         stage: '初始化',
+        needsAttention: '',
+        criticalFailure: false,
+        criticalFailureReason: '',
+        errorMessage: '',
         logs: [{ seq: 1, timestamp: Date.now() / 1000, level: 'info', message: '[演示模式] 正在启动 Autovisor GUI...' }],
       };
       return structuredClone(mockState.runState);
@@ -276,6 +308,10 @@ async function call(cmd, args = {}) {
         status: 'completed',
         mode: args.kind || 'check_browser',
         stage: '诊断完成',
+        needsAttention: '',
+        criticalFailure: false,
+        criticalFailureReason: '',
+        errorMessage: '',
         logs: [{ seq: 1, timestamp: Date.now() / 1000, level: 'success', message: '[演示模式] 诊断命令已执行' }],
       };
       return structuredClone(mockState.runState);
@@ -403,10 +439,27 @@ async function call(cmd, args = {}) {
     case 'get_course_mastery':
       return { version: 1, courses: {} };
     case 'browser_window': {
-      if (args.action === 'status') return { available: true, hidden: false, foreground: true };
-      if (args.action === 'hide') return { available: true, hidden: true };
-      if (args.action === 'show') return { available: true, hidden: false };
-      return { available: true, hidden: false };
+      const supported = !mockState.runtime.platform || mockState.runtime.platform === 'windows';
+      if (!supported) {
+        return {
+          ok: false,
+          available: false,
+          supported: false,
+          hidden: false,
+          foreground: false,
+          error: '当前系统不支持播放窗口隐藏控制',
+        };
+      }
+      if (args.action === 'status') {
+        return { available: true, supported: true, hidden: false, foreground: true };
+      }
+      if (args.action === 'hide') {
+        return { ok: true, available: true, supported: true, hidden: true, foreground: false };
+      }
+      if (args.action === 'show') {
+        return { ok: true, available: true, supported: true, hidden: false, foreground: true };
+      }
+      return { ok: true, available: true, supported: true, hidden: false, foreground: true };
     }
     default:
       return null;
@@ -432,11 +485,12 @@ export const tauriApi = {
   pickDirectory: () => call('pick_directory'),
   loadConfig: () => call('load_config'),
   saveConfig: (config) => call('save_config', { config }),
-  getRunState: () => call('get_run_state'),
-  startAutovisor: () => call('start_autovisor'),
-  stopAutovisor: () => call('stop_autovisor'),
-  cancelShutdown: () => call('cancel_shutdown'),
-  runDiagnostic: (kind, target = '') => call('run_diagnostic', { kind, target }),
+  getRunState: () => call('get_run_state').then(normalizeRunState),
+  startAutovisor: () => call('start_autovisor').then(normalizeRunState),
+  stopAutovisor: () => call('stop_autovisor').then(normalizeRunState),
+  cancelShutdown: () => call('cancel_shutdown').then(normalizeRunState),
+  runDiagnostic: (kind, target = '') =>
+    call('run_diagnostic', { kind, target }).then(normalizeRunState),
   testNotification: ({ provider = '', url = '', tgChatId = '', proxy = '' }) =>
     call('test_notification', { provider, url, tgChatId, proxy }),
   testLlmConnection: ({ llm, proxy = '' }) =>
@@ -471,7 +525,7 @@ export const tauriApi = {
   },
   listenRunState: async (handler) => {
     if (!isTauriEnv()) return () => {};
-    return listen('autovisor-state', (event) => handler(event.payload));
+    return listen('autovisor-state', (event) => handler(normalizeRunState(event.payload)));
   },
   listenBackendStatus: async (handler) => {
     if (!isTauriEnv()) return () => {};

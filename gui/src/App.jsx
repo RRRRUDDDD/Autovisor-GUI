@@ -791,6 +791,7 @@ export default function App() {
             {activeTab === 'progress' && (
               <ProgressView
                 config={config}
+                runtime={runtime}
                 onBack={handleBackToStudy}
                 onStop={handleStop}
                 onRestart={handleStartStudy}

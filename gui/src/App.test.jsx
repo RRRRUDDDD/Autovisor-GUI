@@ -1,11 +1,18 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import App from './App';
+import WindowBehaviorCard from './components/settings/WindowBehaviorCard';
+import { tauriApi } from './lib/tauriApi';
 
 describe('App UI flows', () => {
   beforeEach(() => {
     window.localStorage.clear();
     document.documentElement.classList.remove('dark');
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
   });
 
   it('shows pre-login screen with auto-detected browser, supports student ID login, auto-populates courses, navigates M3 rail, toggles dark theme, and logs out cleanly', async () => {
@@ -124,5 +131,92 @@ describe('App UI flows', () => {
     await waitFor(() => {
       expect(screen.getByRole('tab', { name: '手机号登录' })).toBeTruthy();
     });
+  });
+
+  it('preserves custom autoHideOnBlurSeconds in WindowBehaviorCard and gates non-Windows platforms', () => {
+    const onUpdateConfig = vi.fn();
+    const { rerender } = render(
+      <WindowBehaviorCard
+        closeBehavior="ask"
+        onChangeCloseBehavior={vi.fn()}
+        config={{ autoHideOnBlurSeconds: 120 }}
+        onUpdateConfig={onUpdateConfig}
+        isWindows={true}
+      />
+    );
+
+    const select = screen.getByLabelText('浏览器失焦后');
+    expect(select.disabled).toBe(false);
+    expect(select.value).toBe('120');
+    expect(screen.getByRole('option', { name: /自定义（2 分钟后移出屏幕外）/ })).toBeTruthy();
+
+    rerender(
+      <WindowBehaviorCard
+        closeBehavior="ask"
+        onChangeCloseBehavior={vi.fn()}
+        config={{ autoHideOnBlurSeconds: 45 }}
+        onUpdateConfig={onUpdateConfig}
+        isWindows={false}
+      />
+    );
+
+    const disabledSelect = screen.getByLabelText('浏览器失焦后（仅 Windows 可用）');
+    expect(disabledSelect.disabled).toBe(true);
+    expect(disabledSelect.value).toBe('45');
+    expect(screen.getByRole('option', { name: /自定义（45 秒后移出屏幕外）/ })).toBeTruthy();
+    expect(screen.getByText(/仅支持 Windows 系统/)).toBeTruthy();
+  });
+
+  it('surfaces criticalFailure warning badge and persistent alert in App progress view after completion', async () => {
+    vi.spyOn(tauriApi, 'getRunState').mockResolvedValue({
+      status: 'completed',
+      mode: 'study',
+      reviewMode: false,
+      shutdownOnComplete: false,
+      shutdown: null,
+      startedAt: 1700000000,
+      finishedAt: 1700000120,
+      exitCode: 0,
+      stage: '已结束',
+      courseIndex: 1,
+      courseTotal: 1,
+      currentCourse: '高等数学',
+      catalogType: 'shared',
+      currentLesson: '正式考试',
+      lessonProgress: 100,
+      progressDesc: '',
+      remainingMinutes: 0,
+      courseElapsedMin: 2,
+      completedLessons: [],
+      needsAttention: '',
+      criticalFailure: true,
+      criticalFailureReason: '正式考试自动作答异常，请人工核对并交卷',
+      errorMessage: '',
+      logFilePath: '',
+      logs: [{ seq: 1, timestamp: 1700000120, level: 'warning', message: '考试失败' }],
+      logsTruncated: false,
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: '手机号登录' })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('tab', { name: '手机号登录' }));
+    fireEvent.change(screen.getByLabelText('手机号'), { target: { value: '13800138000' } });
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'secret123' } });
+    fireEvent.click(screen.getByRole('button', { name: /登录并自动识别课程/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText('选择课程并配置刷课参数')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText('运行监控'));
+
+    await waitFor(() => {
+      expect(screen.getByText('已完成（考试异常）')).toBeTruthy();
+    });
+    const alertBanner = screen.getByRole('alert', { name: '正式考试异常提醒' });
+    expect(alertBanner.textContent).toContain('正式考试自动作答异常，请人工核对并交卷');
   });
 });

@@ -369,3 +369,46 @@ pub fn render_ini_str(cfg: &AutovisorConfig) -> String {
 
     lines.join("\r\n") + "\r\n"
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_ini_str, render_ini_str};
+    use crate::config::model::AutovisorConfig;
+
+    #[test]
+    fn defaults_for_auto_hide_and_full_resource_recheck() {
+        let cfg = AutovisorConfig::default();
+        assert_eq!(cfg.auto_hide_on_blur_seconds, 0);
+        assert!(cfg.full_resource_recheck);
+
+        let (parsed, _) = parse_ini_str("[script-option]\nenableAutoCaptcha = True\n");
+        assert_eq!(parsed.auto_hide_on_blur_seconds, 0);
+        assert!(parsed.full_resource_recheck);
+    }
+
+    #[test]
+    fn roundtrip_and_clamping_for_auto_hide_and_full_resource_recheck() {
+        let cfg = AutovisorConfig {
+            auto_hide_on_blur_seconds: 120,
+            full_resource_recheck: false,
+            ..Default::default()
+        };
+        let rendered = render_ini_str(&cfg);
+        assert!(rendered.contains("autoHideOnBlurSeconds = 120"));
+        assert!(rendered.contains("fullResourceRecheck = False"));
+
+        let (parsed, _) = parse_ini_str(&rendered);
+        assert_eq!(parsed.auto_hide_on_blur_seconds, 120);
+        assert!(!parsed.full_resource_recheck);
+
+        // Invalid and out-of-range values clamp safely
+        let (clamped, _) = parse_ini_str(
+            "[script-option]\nautoHideOnBlurSeconds = 99999\nfullResourceRecheck = invalid\n",
+        );
+        assert_eq!(clamped.auto_hide_on_blur_seconds, 3600);
+        assert!(clamped.full_resource_recheck);
+
+        let (neg, _) = parse_ini_str("[script-option]\nautoHideOnBlurSeconds = -30\n");
+        assert_eq!(neg.auto_hide_on_blur_seconds, 0);
+    }
+}

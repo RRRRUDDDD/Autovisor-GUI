@@ -432,6 +432,15 @@ export function normalizeConfig(raw) {
   };
 }
 
+export function formatAutoHideDuration(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  if (total <= 0) return '';
+  if (total < 60) return `${total} 秒`;
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  return rem === 0 ? `${mins} 分钟` : `${mins} 分 ${rem} 秒`;
+}
+
 export function configSnapshot(cfg) {
   return JSON.stringify(normalizeConfig(cfg));
 }

@@ -2,15 +2,26 @@ import { useState } from 'react';
 import { AppWindow } from 'lucide-react';
 import Label from '../ui/Label';
 import Select from '../ui/Select';
+import { formatAutoHideDuration } from '../../lib/configModel';
+
+const AUTO_HIDE_PRESETS = [0, 60, 300, 900];
 
 export default function WindowBehaviorCard({
   closeBehavior,
   onChangeCloseBehavior,
   config,
   onUpdateConfig,
+  isWindows = true,
 }) {
   const [savingCloseBehavior, setSavingCloseBehavior] = useState(false);
   const [closeBehaviorError, setCloseBehaviorError] = useState('');
+
+  const autoHideSeconds = Math.max(
+    0,
+    Math.min(3600, Math.round(Number(config?.autoHideOnBlurSeconds) || 0))
+  );
+  const hasCustomAutoHide =
+    autoHideSeconds > 0 && !AUTO_HIDE_PRESETS.includes(autoHideSeconds);
 
   const handleChangeCloseBehavior = async (nextBehavior) => {
     if (!onChangeCloseBehavior || savingCloseBehavior) return;
@@ -64,10 +75,13 @@ export default function WindowBehaviorCard({
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="auto-hide-blur">浏览器失焦后</Label>
+          <Label htmlFor="auto-hide-blur">
+            浏览器失焦后{!isWindows ? '（仅 Windows 可用）' : ''}
+          </Label>
           <Select
             id="auto-hide-blur"
-            value={String(config?.autoHideOnBlurSeconds ?? 0)}
+            value={String(autoHideSeconds)}
+            disabled={!isWindows}
             onChange={(e) =>
               onUpdateConfig?.({ autoHideOnBlurSeconds: Number(e.target.value) || 0 })
             }
@@ -76,10 +90,21 @@ export default function WindowBehaviorCard({
             <option value="60">1 分钟后移出屏幕外</option>
             <option value="300">5 分钟后移出屏幕外</option>
             <option value="900">15 分钟后移出屏幕外</option>
+            {hasCustomAutoHide && (
+              <option value={String(autoHideSeconds)}>
+                自定义（{formatAutoHideDuration(autoHideSeconds)}后移出屏幕外）
+              </option>
+            )}
           </Select>
           <p className="text-xs leading-relaxed text-on-surface-variant">
-            只有在播放窗口「不是前台窗口」且「被完全遮挡或最小化」时才计时；双屏并排、窗口仍可见时不会自动移出。
-            运行中也可以随时按 Ctrl+Alt+H 手动切换「屏幕外 / 前台」。
+            {isWindows ? (
+              <>
+                只有在播放窗口「不是前台窗口」且「被完全遮挡或最小化」时才计时；双屏并排、窗口仍可见时不会自动移出。
+                运行中也可以随时按 Ctrl+Alt+H 手动切换「屏幕外 / 前台」。
+              </>
+            ) : (
+              '播放窗口移出屏幕、失焦自动隐藏与 Ctrl+Alt+H 快捷键仅支持 Windows 系统，当前平台不可用。'
+            )}
           </p>
         </div>
       </div>

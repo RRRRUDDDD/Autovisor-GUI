@@ -132,11 +132,24 @@ export function applyRunStatePayload(prev, payload) {
     const nextRevision = runAdvanced
       ? Number(patch.revision || 0)
       : Math.max(Number(base.revision || 0), Number(patch.revision || 0));
+    const rawCritical = 'criticalFailure' in patch ? patch.criticalFailure : runAdvanced ? false : base.criticalFailure;
+    const hasStringCritical = typeof rawCritical === 'string' && rawCritical.trim().length > 0;
+    const nextCriticalFailure = Boolean(hasStringCritical || rawCritical === true);
+    const nextCriticalFailureReason = String(
+      ('criticalFailureReason' in patch
+        ? patch.criticalFailureReason
+        : runAdvanced
+          ? ''
+          : base.criticalFailureReason) ||
+        (hasStringCritical ? rawCritical.trim() : '')
+    ).trim();
     return {
       ...base,
       ...patch,
       ...(nextRevision > 0 ? { revision: nextRevision } : {}),
       shutdown: nextShutdown,
+      criticalFailure: nextCriticalFailure,
+      criticalFailureReason: nextCriticalFailureReason,
       // 保留既有 logs 引用，避免进度刷新导致 memo(ExecutionLog) 失效；新 run 提前到达时清空旧日志
       logs: runAdvanced ? [] : Array.isArray(base.logs) ? base.logs : [],
       logsTruncated: runAdvanced
@@ -152,8 +165,14 @@ export function applyRunStatePayload(prev, payload) {
   const nextShutdown = sameShutdown(prev?.shutdown ?? null, payload.shutdown ?? null)
     ? (prev?.shutdown ?? null)
     : (payload.shutdown ?? null);
+  const rawCritical = payload.criticalFailure;
+  const hasStringCritical = typeof rawCritical === 'string' && rawCritical.trim().length > 0;
   return {
     ...payload,
+    criticalFailure: Boolean(hasStringCritical || rawCritical === true),
+    criticalFailureReason: String(
+      payload.criticalFailureReason || (hasStringCritical ? rawCritical.trim() : '')
+    ).trim(),
     shutdown: nextShutdown,
   };
 }

@@ -118,4 +118,40 @@ describe('WorkspaceView', () => {
     fireEvent.click(screen.getByRole('button', { name: '设为 30 分钟' }));
     expect(cfg.limitMaxTime).toBe(30);
   });
+
+  it('keeps 已完成 for non-AI-smart courses at 100% and splits 资源已完成 + mastery for AI-smart courses detected by URL', () => {
+    const cfg = {
+      ...defaultConfig(),
+      courses: [
+        sampleCourses[1], // 融合共享课 at 100%
+        {
+          id: 'ai-1',
+          title: '人工智能基础',
+          url: 'https://ai-smart-course-student-pro.zhihuishu.com/learnPage?courseId=99',
+          enabled: false,
+          teacher: '陈老师',
+          school: '示例大学',
+          progress: '100%',
+          courseType: '智慧课', // custom label, still detected as ai-smart by URL key
+        },
+      ],
+    };
+
+    render(
+      <WorkspaceView
+        config={cfg}
+        onChangeConfig={vi.fn()}
+        runtime={{}}
+        runState={{ status: 'idle' }}
+        onStartStudy={vi.fn()}
+        onReturnToProgress={vi.fn()}
+      />
+    );
+
+    // Non-AI-smart course keeps 已完成
+    expect(screen.getByText('已完成')).toBeTruthy();
+    // AI-smart course (by URL key) shows 资源已完成 + mastery badge
+    expect(screen.getByText('资源已完成')).toBeTruthy();
+    expect(screen.getByText('掌握度未知')).toBeTruthy();
+  });
 });

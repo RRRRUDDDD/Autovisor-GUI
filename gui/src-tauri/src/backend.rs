@@ -101,6 +101,10 @@ pub struct RunState {
     pub course_elapsed_min: f64,
     pub completed_lessons: Vec<CompletedLesson>,
     pub needs_attention: String,
+    #[serde(default)]
+    pub critical_failure: bool,
+    #[serde(default)]
+    pub critical_failure_reason: String,
     pub error_message: String,
     pub log_file_path: String,
     pub logs: Vec<LogEntry>,
@@ -136,6 +140,8 @@ impl Default for RunState {
             course_elapsed_min: 0.0,
             completed_lessons: Vec::new(),
             needs_attention: String::new(),
+            critical_failure: false,
+            critical_failure_reason: String::new(),
             error_message: String::new(),
             log_file_path: String::new(),
             logs: Vec::new(),
@@ -1056,6 +1062,10 @@ struct RunStateDelta {
     course_elapsed_min: f64,
     completed_lessons: Vec<CompletedLesson>,
     needs_attention: String,
+    #[serde(default)]
+    critical_failure: bool,
+    #[serde(default)]
+    critical_failure_reason: String,
     error_message: String,
     log_file_path: String,
     #[serde(default)]
@@ -1209,6 +1219,8 @@ fn apply_sse_event(
             state.course_elapsed_min = delta.course_elapsed_min;
             state.completed_lessons = delta.completed_lessons;
             state.needs_attention = delta.needs_attention;
+            state.critical_failure = delta.critical_failure;
+            state.critical_failure_reason = delta.critical_failure_reason;
             state.error_message = delta.error_message;
             state.log_file_path = delta.log_file_path;
             if let Some(full_logs) = delta.logs {
@@ -1876,6 +1888,62 @@ mod tests {
         assert_eq!(current.logs[0].seq, 1);
         assert_eq!(current.logs[0].message, "new run boot");
         assert_eq!(rolled["entries"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn apply_sse_event_preserves_critical_failure_fields() {
+        let mut state = RunState::default();
+        assert!(!state.critical_failure);
+        assert!(state.critical_failure_reason.is_empty());
+
+        let delta_json = serde_json::json!({
+            "runId": 2,
+            "revision": 3,
+            "status": "completed",
+            "mode": "study",
+            "reviewMode": false,
+            "shutdownOnComplete": false,
+            "shutdown": null,
+            "startedAt": 100.0,
+            "finishedAt": 200.0,
+            "exitCode": 0,
+            "stage": "已结束",
+            "courseIndex": 1,
+            "courseTotal": 1,
+            "currentCourse": "高等数学",
+            "catalogType": "shared",
+            "currentLesson": "期末考试",
+            "lessonProgress": 100.0,
+            "progressDesc": "",
+            "remainingMinutes": 0.0,
+            "courseElapsedMin": 5.0,
+            "completedLessons": [],
+            "needsAttention": "",
+            "criticalFailure": true,
+            "criticalFailureReason": "知到考试失败: 图片题未配置视觉模型",
+            "errorMessage": "",
+            "logFilePath": "",
+            "logsTruncated": false
+        })
+        .to_string();
+
+        let emitted = apply_sse_event(&mut state, "state", &delta_json)
+            .expect("state delta with criticalFailure should emit");
+        assert!(state.critical_failure);
+        assert_eq!(state.critical_failure_reason, "知到考试失败: 图片题未配置视觉模型");
+        assert_eq!(emitted.get("criticalFailure").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            emitted.get("criticalFailureReason").and_then(|v| v.as_str()),
+            Some("知到考试失败: 图片题未配置视觉模型")
+        );
+
+        let snap_json = serde_json::to_string(&state).unwrap();
+        let mut restored = RunState::default();
+        let snap_out = apply_sse_event(&mut restored, "snapshot", &snap_json)
+            .expect("snapshot with criticalFailure should deserialize and emit");
+        assert!(restored.critical_failure);
+        assert_eq!(restored.critical_failure_reason, "知到考试失败: 图片题未配置视觉模型");
+        assert_eq!(snap_out.get("criticalFailure").and_then(|v| v.as_bool()), Some(true));
     }
 
     #[test]

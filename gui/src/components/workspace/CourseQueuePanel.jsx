@@ -256,10 +256,12 @@ export default function CourseQueuePanel({
             const courseType = detectCourseType(course.url);
             const courseTypeLabel = course.courseType || courseType.label;
             // 掌握度只对 AI 智慧课有意义, 其它课程不显示这个徽章
-            const isMasteryCourse = courseTypeLabel === 'AI 智慧课';
+            const isMasteryCourse =
+              courseType.key === 'ai-smart' || courseTypeLabel === 'AI 智慧课';
             const badges = resolveCourseBadges(
               course.progress,
-              masteryRecordFor(masteryPayload, course.url)
+              masteryRecordFor(masteryPayload, course.url),
+              { isMasteryCourse }
             );
             const badgeCls = (tone) =>
               tone === 'success'
