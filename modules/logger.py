@@ -185,23 +185,37 @@ class Logger:
                 max_files=getattr(config, "log_max_files", None),
                 compress_after_days=getattr(config, "log_compress_after_days", None),
             )
-            self._maintain_logs()
-            self._prune_by_count()
+            self._maintain_and_prune_logs()
+
+    def _scan_dir_entries(self) -> tuple[list[tuple[int, str, float]], list[tuple[str, float]]]:
+        """单次 os.scandir 同时采集日志文件与超时截图及其 mtime，避免重复 listdir+stat."""
+        logs: list[tuple[int, str, float]] = []
+        shots: list[tuple[str, float]] = []
+        try:
+            with os.scandir(self.log_dir) as it:
+                for entry in it:
+                    name = entry.name
+                    log_match = _LOG_FILE_PATTERN.match(name)
+                    is_shot = False if log_match else bool(_TIMEOUT_SHOT_PATTERN.match(name))
+                    if not log_match and not is_shot:
+                        continue
+                    try:
+                        if not entry.is_file():
+                            continue
+                        mtime = entry.stat().st_mtime
+                    except OSError:
+                        continue
+                    if log_match:
+                        logs.append((int(log_match.group(1)), entry.path, mtime))
+                    else:
+                        shots.append((entry.path, mtime))
+        except OSError:
+            return [], []
+        return logs, shots
 
     def _log_entries(self) -> list[tuple[int, str]]:
-        try:
-            names = os.listdir(self.log_dir)
-        except OSError:
-            return []
-        entries = []
-        for name in names:
-            match = _LOG_FILE_PATTERN.match(name)
-            if not match:
-                continue
-            path = os.path.join(self.log_dir, name)
-            if os.path.isfile(path):
-                entries.append((int(match.group(1)), path))
-        return entries
+        logs, _ = self._scan_dir_entries()
+        return [(idx, path) for idx, path, _ in logs]
 
     @staticmethod
     def _mtime(path: str) -> float:
@@ -232,51 +246,61 @@ class Logger:
             return False
 
     def _timeout_screenshots(self) -> list[str]:
-        try:
-            names = os.listdir(self.log_dir)
-        except OSError:
-            return []
-        paths = []
-        for name in names:
-            if not _TIMEOUT_SHOT_PATTERN.match(name):
-                continue
-            path = os.path.join(self.log_dir, name)
-            if os.path.isfile(path):
-                paths.append(path)
-        return paths
+        _, shots = self._scan_dir_entries()
+        return [path for path, _ in shots]
 
-    def _maintain_logs(self, now: float | None = None) -> None:
-        """启动或加载配置时维护: 先清理超期日志与超时诊断截图, 再压缩旧日志."""
+    def _maintain_and_prune_logs(
+        self, now: float | None = None, *, prune: bool = True
+    ) -> None:
+        """单次目录扫描完成超期清理、旧日志压缩与数量裁剪."""
         with self._write_lock:
             now = time.time() if now is None else now
             compress_days = max(0.0, float(getattr(self, "LOG_COMPRESS_AFTER_DAYS", 0.0)))
             retention_days = max(0.0, float(getattr(self, "LOG_RETENTION_DAYS", 0.0)))
+            logs, shots = self._scan_dir_entries()
+
+            remaining_logs: list[tuple[int, str, float]] = []
+            for idx, path, mtime in logs:
+                if retention_days > 0 and path != self.filename and (now - mtime) / _DAY >= retention_days:
+                    self._remove_quietly(path)
+                    continue
+                if (
+                    compress_days > 0
+                    and path != self.filename
+                    and not path.lower().endswith(".gz")
+                    and (now - mtime) / _DAY >= compress_days
+                ):
+                    if self._compress_log(path):
+                        gz_path = f"{path}.gz"
+                        remaining_logs.append((idx, gz_path, self._mtime(gz_path) or mtime))
+                        continue
+                remaining_logs.append((idx, path, mtime))
 
             if retention_days > 0:
-                for _, path in self._log_entries():
-                    if path == self.filename:
-                        continue
-                    if (now - self._mtime(path)) / _DAY >= retention_days:
-                        self._remove_quietly(path)
-                for shot in self._timeout_screenshots():
-                    if (now - self._mtime(shot)) / _DAY >= retention_days:
-                        self._remove_quietly(shot)
+                for shot_path, mtime in shots:
+                    if (now - mtime) / _DAY >= retention_days:
+                        self._remove_quietly(shot_path)
 
-            if compress_days > 0:
-                for _, path in self._log_entries():
-                    if path.lower().endswith(".gz") or path == self.filename:
-                        continue
-                    if (now - self._mtime(path)) / _DAY >= compress_days:
-                        self._compress_log(path)
+            if prune:
+                max_files = max(1, int(getattr(self, "MAX_LOG_FILES", 200)))
+                excess = len(remaining_logs) - max_files
+                if excess > 0:
+                    ordered = sorted(remaining_logs, key=lambda item: (item[2], item[0]))
+                    removable = [path for _, path, _ in ordered if path != self.filename]
+                    for path in removable[:excess]:
+                        self._remove_quietly(path)
+
+    def _maintain_logs(self, now: float | None = None) -> None:
+        """启动或加载配置时维护: 先清理超期日志与超时诊断截图, 再压缩旧日志."""
+        self._maintain_and_prune_logs(now=now, prune=False)
 
     def _prune_by_count(self) -> None:
         """按 MAX_LOG_FILES 删除最旧日志, 不影响当前正在写入的文件."""
         with self._write_lock:
             max_files = max(1, int(getattr(self, "MAX_LOG_FILES", 200)))
-            entries = sorted(
-                self._log_entries(), key=lambda item: (self._mtime(item[1]), item[0])
-            )
-            removable = [path for _, path in entries if path != self.filename]
+            logs, _ = self._scan_dir_entries()
+            entries = sorted(logs, key=lambda item: (item[2], item[0]))
+            removable = [path for _, path, _ in entries if path != self.filename]
             excess = len(entries) - max_files
             for path in removable[: max(0, excess)]:
                 self._remove_quietly(path)
@@ -481,7 +505,7 @@ class Logger:
         line = safe_name
         if details:
             line = f"{safe_name} | {details}"
-        self.write_log(f"{line}\n", level="EVENT")
+        self.write_log(f"{line}\n", level="EVENT", redacted=True)
         self._emit("event", name=safe_name, fields=safe_fields)
 
     def context(self, **fields):

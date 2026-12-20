@@ -77,6 +77,15 @@ class AiQuestionStore:
             self.migrate_legacy_json()
 
     # ------------------------------------------------------------------ sqlite
+    def close(self) -> None:
+        self._db.close()
+
+    def __enter__(self) -> AiQuestionStore:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
     def _connect(self) -> sqlite3.Connection:
         return self._db.connect()
 
@@ -174,6 +183,42 @@ class AiQuestionStore:
 
     def find_by_content(self, course_id, content, exam_id=None) -> dict | None:
         return self._zhidao.find_by_content(course_id, content, exam_id=exam_id)
+
+    def find_zhidao_row(
+        self,
+        course_id,
+        exam_id,
+        *,
+        eid=None,
+        hashed: str = "",
+        content: str = "",
+    ) -> dict | None:
+        return self._zhidao.find_row_with_cross_fallback(
+            course_id, exam_id, eid=eid, hashed=hashed, content=content
+        )
+
+    def remember_zhidao_question(
+        self,
+        course_id,
+        exam_id,
+        *,
+        eid=None,
+        question_id=None,
+        options=None,
+        question_type: str = "",
+        content: str = "",
+        course_name: str = "",
+    ) -> dict | None:
+        return self._zhidao.remember_question(
+            course_id,
+            exam_id,
+            eid=eid,
+            question_id=question_id,
+            options=options,
+            question_type=question_type,
+            content=content,
+            course_name=course_name,
+        )
 
     # -------------------------------------------------- zhidao: write / bridge
     def save_options_by_eid(

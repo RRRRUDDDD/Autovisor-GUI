@@ -41,6 +41,7 @@ from modules.auth_flow import (  # noqa: F401
     save_credentials_to_config,
 )
 from modules.banner import print_banner
+from modules.captcha.captcha_common import set_captcha_proxy
 from modules.browser import (  # noqa: F401
     BrowserSession,
     PlaywrightKeeper,
@@ -523,10 +524,17 @@ async def _handle_ai_smart_route(
         if state.is_review:
             logger.info("复习模式下跳过资源补齐、接口考试与掌握度刷题阶段.")
             return True
+    shared_nodes_cache: dict[str, dict] = {}
+    if not state.is_quiz_only:
         # 大纲接口会漏掉「绪论」这类 default 单元, 再按知识点补一遍资源
         try:
             await run_resources_stage(
-                page, course_url, config, logger, ctx.playback_enabled
+                page,
+                course_url,
+                config,
+                logger,
+                ctx.playback_enabled,
+                nodes_cache=shared_nodes_cache,
             )
         except Exception as exc:
             logger.log_exception("必学资源补齐失败.", exc)
@@ -543,14 +551,26 @@ async def _handle_ai_smart_route(
     # 视频刷完后先用接口版 ExamCtx 刷计分考试, 综合考试按开关独立调度
     if run_exam_enabled:
         try:
-            await run_exam_stage(page, course_url, config, logger)
+            await run_exam_stage(
+                page,
+                course_url,
+                config,
+                logger,
+                nodes_cache=shared_nodes_cache,
+            )
         except Exception as exc:
             logger.log_exception("接口考试阶段失败.", exc)
     # 视频刷完后继续刷知识点掌握度(题目)
     if run_mastery_enabled:
         ctx.popups_enabled.clear()
         try:
-            await run_mastery_stage(page, course_url, config, logger)
+            await run_mastery_stage(
+                page,
+                course_url,
+                config,
+                logger,
+                nodes_cache=shared_nodes_cache,
+            )
         except Exception as exc:
             logger.log_exception("掌握度刷取失败.", exc)
             state.run_ok = False
@@ -908,7 +928,9 @@ async def _main_impl(
     )
     quiz_page.llm.reset_cache()
     quiz_page.reset_zhidao_cooldown()
-    quiz_page.llm.set_proxy(getattr(config, "proxy", ""))
+    proxy_value = getattr(config, "proxy", "")
+    quiz_page.llm.set_proxy(proxy_value)
+    set_captcha_proxy(proxy_value)
 
     is_quiz_only = getattr(config, "quizOnlyMode", False) is True
     is_review = (not is_quiz_only) and (getattr(config, "reviewMode", False) is True)
@@ -922,7 +944,7 @@ async def _main_impl(
     if config.enableAutoCaptcha:
         logger.section("依赖检查")
         logger.info("正在检查验证码识别依赖...")
-        modules = installer.start(config)
+        modules = await asyncio.to_thread(installer.start, config)
         logger.info("验证码识别依赖已就绪!")
 
     logger.section("登录")
@@ -1216,7 +1238,9 @@ def cli() -> int:
         updater.check_for_update(logger, proxy=config.proxy)
         logger.context(配置文件=config_path)
         quiz_page.llm.reset_cache()
-        quiz_page.llm.set_proxy(getattr(config, "proxy", ""))
+        proxy_value = getattr(config, "proxy", "")
+        quiz_page.llm.set_proxy(proxy_value)
+        set_captcha_proxy(proxy_value)
         log_runtime_config(
             logger,
             config,

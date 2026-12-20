@@ -128,26 +128,26 @@ class AllowLockedExamTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
         ):
             root = Path(tmp)
-            store = AiQuestionStore(
+            with AiQuestionStore(
                 db_path=root / "bank.db", data_root=root, migrate=False
-            )
-            worker = ZhidaoExamWorker(
-                api,
-                allow_locked_exam=True,
-                course_id="C1",
-                recruit_id="R1",
-                store=store,
-                answerer=lambda _prompt: _ids(2),
-                auto_submit=True,
-                sleep=lambda _seconds: None,
-            )
-            stats = worker.run(
-                recruit_id="R1",
-                course_id="C1",
-                exam_id="E1",
-                student_exam_id="S1",
-                school_id="9",
-            )
+            ) as store:
+                worker = ZhidaoExamWorker(
+                    api,
+                    allow_locked_exam=True,
+                    course_id="C1",
+                    recruit_id="R1",
+                    store=store,
+                    answerer=lambda _prompt: _ids(2),
+                    auto_submit=True,
+                    sleep=lambda _seconds: None,
+                )
+                stats = worker.run(
+                    recruit_id="R1",
+                    course_id="C1",
+                    exam_id="E1",
+                    student_exam_id="S1",
+                    school_id="9",
+                )
         self.assertFalse(stats["skipped"])
         self.assertEqual(stats["lock_state"], 1)
         self.assertEqual(stats["answered"], 1)
@@ -174,26 +174,26 @@ class AllowLockedExamTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
         ):
             root = Path(tmp)
-            store = AiQuestionStore(
+            with AiQuestionStore(
                 db_path=root / "bank.db", data_root=root, migrate=False
-            )
-            worker = ZhidaoExamWorker(
-                api,
-                allow_locked_exam=True,
-                course_id="C1",
-                recruit_id="R1",
-                store=store,
-                answerer=lambda _prompt: _ids(2),
-                auto_submit=True,
-                sleep=lambda _seconds: None,
-            )
-            stats = worker.run(
-                recruit_id="R1",
-                course_id="C1",
-                exam_id="E1",
-                student_exam_id="S1",
-                school_id="9",
-            )
+            ) as store:
+                worker = ZhidaoExamWorker(
+                    api,
+                    allow_locked_exam=True,
+                    course_id="C1",
+                    recruit_id="R1",
+                    store=store,
+                    answerer=lambda _prompt: _ids(2),
+                    auto_submit=True,
+                    sleep=lambda _seconds: None,
+                )
+                stats = worker.run(
+                    recruit_id="R1",
+                    course_id="C1",
+                    exam_id="E1",
+                    student_exam_id="S1",
+                    school_id="9",
+                )
         self.assertEqual(stats["resumed_answered"], 3)
         self.assertEqual(stats["answered"], 4)
         self.assertEqual(stats["groups_answered"], 3)

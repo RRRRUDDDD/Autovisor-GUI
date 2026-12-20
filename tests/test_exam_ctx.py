@@ -76,21 +76,21 @@ class ReviewExamUrlTests(unittest.TestCase):
 class AnswerBankTests(unittest.TestCase):
     def test_roundtrip_with_versions_and_sqlite_ssot(self):
         with tempfile.TemporaryDirectory() as directory:
-            bank = AnswerBank("course-1", base_dir=directory)
-            bank.set(100, 1, {"answer": "1#@#2", "question": "q1"})
-            bank.set(100, 2, {"answer": "3", "question": "q2"})
-            bank.save("exam-9")
+            with AnswerBank("course-1", base_dir=directory) as bank:
+                bank.set(100, 1, {"answer": "1#@#2", "question": "q1"})
+                bank.set(100, 2, {"answer": "3", "question": "q2"})
+                bank.save("exam-9")
 
             # SQLite is the single source of truth: no per-question JSON rewrite
             self.assertTrue(os.path.isfile(os.path.join(directory, "questions_bank.db")))
             self.assertFalse(os.path.exists(os.path.join(directory, "data.json")))
             self.assertFalse(os.path.exists(os.path.join(directory, "exam-9.json")))
 
-            loaded = AnswerBank("course-1", base_dir=directory)
-            loaded.load("exam-9")
-            self.assertEqual(loaded.get(100, 1)["answer"], "1#@#2")
-            self.assertEqual(loaded.get(100, 2)["answer"], "3")
-            self.assertIsNone(loaded.get(100, 3))
+            with AnswerBank("course-1", base_dir=directory) as loaded:
+                loaded.load("exam-9")
+                self.assertEqual(loaded.get(100, 1)["answer"], "1#@#2")
+                self.assertEqual(loaded.get(100, 2)["answer"], "3")
+                self.assertIsNone(loaded.get(100, 3))
 
     def test_migrates_legacy_json_once_into_sqlite(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -101,9 +101,9 @@ class AnswerBankTests(unittest.TestCase):
                     f,
                     ensure_ascii=False,
                 )
-            bank = AnswerBank("course-legacy", base_dir=directory)
-            bank.load("exam-old")
-            self.assertEqual(bank.get(200, 1)["answer"], "9")
+            with AnswerBank("course-legacy", base_dir=directory) as bank:
+                bank.load("exam-old")
+                self.assertEqual(bank.get(200, 1)["answer"], "9")
 
 
 class FakeResponse:

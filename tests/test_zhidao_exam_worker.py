@@ -89,6 +89,7 @@ class ExamWorkerTests(unittest.TestCase):
         self.store = AiQuestionStore(
             db_path=root / "bank.db", data_root=root, migrate=False
         )
+        self.addCleanup(self.store.close)
 
     def _worker(self, api, answerer=None, **kwargs):
         options = {
@@ -612,6 +613,7 @@ class ExamHttpCaptchaTests(unittest.TestCase):
         self.store = AiQuestionStore(
             db_path=root / "bank.db", data_root=root, migrate=False
         )
+        self.addCleanup(self.store.close)
 
     def _valid_fp(self):
         return ("E" + "zY8+/=_-5wUvX6tQ") * 10 + "abcdef:1764200000123"

@@ -198,37 +198,108 @@ class ZhidaoQuestionRepo:
         )
         return None if row is None else self.row_to_dict(row)
 
+    def _find_by_hash_conn(self, conn, course_id, hashed: str, exam_id=None):
+        if not hashed:
+            return None
+        sql = "SELECT * FROM zhidao_questions WHERE course_id=? AND option_ids_hash=?"
+        args: list = [str(course_id), hashed]
+        if exam_id is not None:
+            sql += " AND exam_id=?"
+            args.append(str(exam_id))
+        sql += " ORDER BY id LIMIT 1"
+        return conn.execute(sql, args).fetchone()
+
+    def _find_by_content_conn(self, conn, course_id, content: str, exam_id=None):
+        if not content:
+            return None
+        sql = "SELECT * FROM zhidao_questions WHERE course_id=? AND content=?"
+        args: list = [str(course_id), content]
+        if exam_id is not None:
+            sql += " AND exam_id=?"
+            args.append(str(exam_id))
+        sql += " ORDER BY id LIMIT 1"
+        return conn.execute(sql, args).fetchone()
+
     def find_by_hash(self, course_id, hashed, exam_id=None) -> dict | None:
         if not hashed:
             return None
-
-        def action(conn):
-            sql = "SELECT * FROM zhidao_questions WHERE course_id=? AND option_ids_hash=?"
-            args: list = [str(course_id), hashed]
-            if exam_id is not None:
-                sql += " AND exam_id=?"
-                args.append(str(exam_id))
-            sql += " ORDER BY id LIMIT 1"
-            return conn.execute(sql, args).fetchone()
-
-        row = self._db.read(action)
+        row = self._db.read(
+            lambda conn: self._find_by_hash_conn(conn, course_id, hashed, exam_id=exam_id)
+        )
         return None if row is None else self.row_to_dict(row)
 
     def find_by_content(self, course_id, content, exam_id=None) -> dict | None:
         if not content:
             return None
+        row = self._db.read(
+            lambda conn: self._find_by_content_conn(
+                conn, course_id, content, exam_id=exam_id
+            )
+        )
+        return None if row is None else self.row_to_dict(row)
+
+    def find_row_with_cross_fallback(
+        self,
+        course_id,
+        exam_id,
+        *,
+        eid=None,
+        hashed: str = "",
+        content: str = "",
+    ) -> dict | None:
+        """单事务完成 eid -> 选项哈希 -> 题干（同卷优先 + 跨测验兜底）检索."""
 
         def action(conn):
-            sql = "SELECT * FROM zhidao_questions WHERE course_id=? AND content=?"
-            args: list = [str(course_id), content]
-            if exam_id is not None:
-                sql += " AND exam_id=?"
-                args.append(str(exam_id))
-            sql += " ORDER BY id LIMIT 1"
-            return conn.execute(sql, args).fetchone()
+            same_raw = None
+            if eid:
+                same_raw = self.find_conn(conn, course_id, exam_id, eid=str(eid))
+            if same_raw is None and hashed:
+                same_raw = self._find_by_hash_conn(conn, course_id, hashed, exam_id=exam_id)
+            if same_raw is None and content:
+                same_raw = self._find_by_content_conn(
+                    conn, course_id, content, exam_id=exam_id
+                )
 
-        row = self._db.read(action)
-        return None if row is None else self.row_to_dict(row)
+            same_exam_row = None if same_raw is None else self.row_to_dict(same_raw)
+            if same_exam_row is not None and (
+                same_exam_row.get("correct_options") or same_exam_row.get("ai_analysis")
+            ):
+                return same_exam_row
+
+            cross_row = None
+            if hashed:
+                cand_raw = self._find_by_hash_conn(conn, course_id, hashed, exam_id=None)
+                if cand_raw is not None:
+                    cand = self.row_to_dict(cand_raw)
+                    if cand.get("correct_options") or cand.get("ai_analysis"):
+                        cross_row = cand
+            if cross_row is None and content:
+                cand_raw = self._find_by_content_conn(
+                    conn, course_id, content, exam_id=None
+                )
+                if cand_raw is not None:
+                    cand = self.row_to_dict(cand_raw)
+                    if cand.get("correct_options") or cand.get("ai_analysis"):
+                        cross_row = cand
+
+            if cross_row is None:
+                return same_exam_row
+
+            cross_hint = {
+                "correct_options": list(cross_row.get("correct_options") or []),
+                "ai_analysis": cross_row.get("ai_analysis") or "",
+                "wrong_options": [],
+            }
+            if same_exam_row is None:
+                return cross_hint
+            merged = dict(same_exam_row)
+            if not merged.get("correct_options") and cross_hint["correct_options"]:
+                merged["correct_options"] = cross_hint["correct_options"]
+            if not merged.get("ai_analysis") and cross_hint["ai_analysis"]:
+                merged["ai_analysis"] = cross_hint["ai_analysis"]
+            return merged
+
+        return self._db.read(action)
 
     def list_questions(self, course_id, exam_id=None) -> list[dict]:
         def action(conn):
@@ -243,6 +314,84 @@ class ZhidaoQuestionRepo:
         return [self.row_to_dict(row) for row in self._db.read(action)]
 
     # --------------------------------------------------------- write / bridge
+    def _save_options_by_eid_conn(
+        self,
+        conn,
+        course_id: str,
+        exam_id: str,
+        eid: str,
+        options,
+        *,
+        question_type: str = "",
+        content: str = "",
+        course_name: str = "",
+    ) -> int:
+        hashed = option_hash(options)
+        now = time.time()
+        row = self.find_conn(conn, course_id, exam_id, eid=eid)
+        if row is not None:
+            conn.execute(
+                "UPDATE zhidao_questions SET options=?, option_ids_hash=?, "
+                "content=COALESCE(NULLIF(?, ''), content), "
+                "question_type=COALESCE(NULLIF(?, ''), question_type), "
+                "course_name=COALESCE(NULLIF(?, ''), course_name), "
+                "last_updated=? WHERE id=?",
+                (
+                    _json_dumps(list(options or [])),
+                    hashed,
+                    _as_text(content),
+                    _as_text(question_type),
+                    _as_text(course_name),
+                    now,
+                    row["id"],
+                ),
+            )
+            return int(row["id"])
+        bridge = self.bridge_for_eid_conn(
+            conn,
+            course_id,
+            exam_id,
+            hashed=hashed,
+            content=_as_text(content),
+        )
+        if bridge is not None:
+            conn.execute(
+                "UPDATE zhidao_questions SET eid=?, options=?, option_ids_hash=?, "
+                "content=COALESCE(NULLIF(?, ''), content), "
+                "question_type=COALESCE(NULLIF(?, ''), question_type), "
+                "course_name=COALESCE(NULLIF(?, ''), course_name), "
+                "last_updated=? WHERE id=?",
+                (
+                    eid,
+                    _json_dumps(list(options or [])),
+                    hashed,
+                    _as_text(content),
+                    _as_text(question_type),
+                    _as_text(course_name),
+                    now,
+                    bridge["id"],
+                ),
+            )
+            return int(bridge["id"])
+        cursor = conn.execute(
+            "INSERT INTO zhidao_questions(course_id, course_name, exam_id, eid, "
+            "question_id, question_type, content, options, option_ids_hash, "
+            "correct_options, wrong_options, ai_analysis, last_updated) "
+            "VALUES(?, ?, ?, ?, NULL, ?, ?, ?, ?, '[]', '[]', '', ?)",
+            (
+                course_id,
+                _as_text(course_name),
+                exam_id,
+                eid,
+                _as_text(question_type),
+                _as_text(content),
+                _json_dumps(list(options or [])),
+                hashed,
+                now,
+            ),
+        )
+        return int(cursor.lastrowid)
+
     def save_options_by_eid(
         self,
         course_id,
@@ -257,75 +406,121 @@ class ZhidaoQuestionRepo:
         course_id = str(course_id)
         exam_id = _as_text(exam_id)
         eid = _as_text(eid)
-        hashed = option_hash(options)
-        now = time.time()
-
-        def action(conn):
-            row = self.find_conn(conn, course_id, exam_id, eid=eid)
-            if row is not None:
-                conn.execute(
-                    "UPDATE zhidao_questions SET options=?, option_ids_hash=?, "
-                    "content=COALESCE(NULLIF(?, ''), content), "
-                    "question_type=COALESCE(NULLIF(?, ''), question_type), "
-                    "course_name=COALESCE(NULLIF(?, ''), course_name), "
-                    "last_updated=? WHERE id=?",
-                    (
-                        _json_dumps(list(options or [])),
-                        hashed,
-                        _as_text(content),
-                        _as_text(question_type),
-                        _as_text(course_name),
-                        now,
-                        row["id"],
-                    ),
-                )
-                return int(row["id"])
-            bridge = self.bridge_for_eid_conn(
+        return self._db.write(
+            lambda conn: self._save_options_by_eid_conn(
                 conn,
                 course_id,
                 exam_id,
-                hashed=hashed,
-                content=_as_text(content),
+                eid,
+                options,
+                question_type=question_type,
+                content=content,
+                course_name=course_name,
             )
-            if bridge is not None:
-                conn.execute(
-                    "UPDATE zhidao_questions SET eid=?, options=?, option_ids_hash=?, "
-                    "content=COALESCE(NULLIF(?, ''), content), "
-                    "question_type=COALESCE(NULLIF(?, ''), question_type), "
-                    "course_name=COALESCE(NULLIF(?, ''), course_name), "
-                    "last_updated=? WHERE id=?",
-                    (
-                        eid,
-                        _json_dumps(list(options or [])),
-                        hashed,
-                        _as_text(content),
-                        _as_text(question_type),
-                        _as_text(course_name),
-                        now,
-                        bridge["id"],
-                    ),
-                )
-                return int(bridge["id"])
-            cursor = conn.execute(
-                "INSERT INTO zhidao_questions(course_id, course_name, exam_id, eid, "
-                "question_id, question_type, content, options, option_ids_hash, "
-                "correct_options, wrong_options, ai_analysis, last_updated) "
-                "VALUES(?, ?, ?, ?, NULL, ?, ?, ?, ?, '[]', '[]', '', ?)",
-                (
+        )
+
+    def _save_options_by_id_conn(
+        self,
+        conn,
+        course_id: str,
+        exam_id: str,
+        question_id: str,
+        options,
+        *,
+        question_type: str = "",
+        content: str = "",
+        course_name: str = "",
+    ) -> int:
+        hashed = option_hash(options)
+        now = time.time()
+        row = self.find_conn(conn, course_id, exam_id, question_id=question_id)
+        if row is not None:
+            merged = self.merge_rows(row, None)
+            if not merged["eid"]:
+                bridge = self.bridge_conn(
+                    conn,
                     course_id,
-                    _as_text(course_name),
                     exam_id,
-                    eid,
-                    _as_text(question_type),
+                    question_id=question_id,
+                    hashed=hashed,
+                    content=_as_text(content),
+                    exclude_id=row["id"],
+                )
+                if bridge is not None:
+                    merged = self.merge_rows(row, bridge)
+                    conn.execute(
+                        "DELETE FROM zhidao_questions WHERE id=?", (bridge["id"],)
+                    )
+            conn.execute(
+                "UPDATE zhidao_questions SET eid=COALESCE(eid, ?), options=?, "
+                "option_ids_hash=?, content=COALESCE(NULLIF(?, ''), ?), "
+                "question_type=COALESCE(NULLIF(?, ''), ?), "
+                "course_name=COALESCE(NULLIF(?, ''), ?), "
+                "correct_options=?, wrong_options=?, ai_analysis=?, "
+                "last_updated=? WHERE id=?",
+                (
+                    merged["eid"],
+                    _json_dumps(list(options or []) or merged["options"]),
+                    hashed or merged["option_ids_hash"],
                     _as_text(content),
-                    _json_dumps(list(options or [])),
-                    hashed,
+                    merged["content"],
+                    _as_text(question_type),
+                    merged["question_type"],
+                    _as_text(course_name),
+                    merged["course_name"],
+                    _json_dumps(merged["correct_options"]),
+                    _json_dumps(merged["wrong_options"]),
+                    merged["ai_analysis"],
                     now,
+                    row["id"],
                 ),
             )
-            return int(cursor.lastrowid)
-
-        return self._db.write(action)
+            return int(row["id"])
+        bridge = self.bridge_conn(
+            conn,
+            course_id,
+            exam_id,
+            question_id=question_id,
+            hashed=hashed,
+            content=_as_text(content),
+        )
+        if bridge is not None:
+            conn.execute(
+                "UPDATE zhidao_questions SET question_id=?, options=?, "
+                "option_ids_hash=?, content=COALESCE(NULLIF(?, ''), content), "
+                "question_type=COALESCE(NULLIF(?, ''), question_type), "
+                "course_name=COALESCE(NULLIF(?, ''), course_name), "
+                "last_updated=? WHERE id=?",
+                (
+                    question_id,
+                    _json_dumps(list(options or [])),
+                    hashed,
+                    _as_text(content),
+                    _as_text(question_type),
+                    _as_text(course_name),
+                    now,
+                    bridge["id"],
+                ),
+            )
+            return int(bridge["id"])
+        cursor = conn.execute(
+            "INSERT INTO zhidao_questions(course_id, course_name, exam_id, eid, "
+            "question_id, question_type, content, options, option_ids_hash, "
+            "correct_options, wrong_options, ai_analysis, last_updated) "
+            "VALUES(?, ?, ?, NULL, ?, ?, ?, ?, ?, '[]', '[]', '', ?)",
+            (
+                course_id,
+                _as_text(course_name),
+                exam_id,
+                question_id,
+                _as_text(question_type),
+                _as_text(content),
+                _json_dumps(list(options or [])),
+                hashed,
+                now,
+            ),
+        )
+        return int(cursor.lastrowid)
 
     def save_options_by_id(
         self,
@@ -341,98 +536,70 @@ class ZhidaoQuestionRepo:
         course_id = str(course_id)
         exam_id = _as_text(exam_id)
         question_id = _as_text(question_id)
-        hashed = option_hash(options)
-        now = time.time()
-
-        def action(conn):
-            row = self.find_conn(conn, course_id, exam_id, question_id=question_id)
-            if row is not None:
-                merged = self.merge_rows(row, None)
-                if not merged["eid"]:
-                    bridge = self.bridge_conn(
-                        conn,
-                        course_id,
-                        exam_id,
-                        question_id=question_id,
-                        hashed=hashed,
-                        content=_as_text(content),
-                        exclude_id=row["id"],
-                    )
-                    if bridge is not None:
-                        merged = self.merge_rows(row, bridge)
-                        conn.execute(
-                            "DELETE FROM zhidao_questions WHERE id=?", (bridge["id"],)
-                        )
-                conn.execute(
-                    "UPDATE zhidao_questions SET eid=COALESCE(eid, ?), options=?, "
-                    "option_ids_hash=?, content=COALESCE(NULLIF(?, ''), ?), "
-                    "question_type=COALESCE(NULLIF(?, ''), ?), "
-                    "course_name=COALESCE(NULLIF(?, ''), ?), "
-                    "correct_options=?, wrong_options=?, ai_analysis=?, "
-                    "last_updated=? WHERE id=?",
-                    (
-                        merged["eid"],
-                        _json_dumps(list(options or []) or merged["options"]),
-                        hashed or merged["option_ids_hash"],
-                        _as_text(content),
-                        merged["content"],
-                        _as_text(question_type),
-                        merged["question_type"],
-                        _as_text(course_name),
-                        merged["course_name"],
-                        _json_dumps(merged["correct_options"]),
-                        _json_dumps(merged["wrong_options"]),
-                        merged["ai_analysis"],
-                        now,
-                        row["id"],
-                    ),
-                )
-                return int(row["id"])
-            bridge = self.bridge_conn(
+        return self._db.write(
+            lambda conn: self._save_options_by_id_conn(
                 conn,
                 course_id,
                 exam_id,
-                question_id=question_id,
-                hashed=hashed,
-                content=_as_text(content),
+                question_id,
+                options,
+                question_type=question_type,
+                content=content,
+                course_name=course_name,
             )
-            if bridge is not None:
-                conn.execute(
-                    "UPDATE zhidao_questions SET question_id=?, options=?, "
-                    "option_ids_hash=?, content=COALESCE(NULLIF(?, ''), content), "
-                    "question_type=COALESCE(NULLIF(?, ''), question_type), "
-                    "course_name=COALESCE(NULLIF(?, ''), course_name), "
-                    "last_updated=? WHERE id=?",
-                    (
-                        question_id,
-                        _json_dumps(list(options or [])),
-                        hashed,
-                        _as_text(content),
-                        _as_text(question_type),
-                        _as_text(course_name),
-                        now,
-                        bridge["id"],
-                    ),
+        )
+
+    def remember_question(
+        self,
+        course_id,
+        exam_id,
+        *,
+        eid=None,
+        question_id=None,
+        options=None,
+        question_type: str = "",
+        content: str = "",
+        course_name: str = "",
+    ) -> dict | None:
+        """单事务写入题目选项并回读最新记录，替代先写后查两段事务."""
+        course_str = str(course_id)
+        exam_str = _as_text(exam_id)
+        opts = options or []
+
+        def action(conn):
+            if eid:
+                row_id = self._save_options_by_eid_conn(
+                    conn,
+                    course_str,
+                    exam_str,
+                    _as_text(eid),
+                    opts,
+                    question_type=question_type,
+                    content=content,
+                    course_name=course_name,
                 )
-                return int(bridge["id"])
-            cursor = conn.execute(
-                "INSERT INTO zhidao_questions(course_id, course_name, exam_id, eid, "
-                "question_id, question_type, content, options, option_ids_hash, "
-                "correct_options, wrong_options, ai_analysis, last_updated) "
-                "VALUES(?, ?, ?, NULL, ?, ?, ?, ?, ?, '[]', '[]', '', ?)",
-                (
-                    course_id,
-                    _as_text(course_name),
-                    exam_id,
-                    question_id,
-                    _as_text(question_type),
-                    _as_text(content),
-                    _json_dumps(list(options or [])),
-                    hashed,
-                    now,
-                ),
-            )
-            return int(cursor.lastrowid)
+                row = conn.execute(
+                    "SELECT * FROM zhidao_questions WHERE id=?", (row_id,)
+                ).fetchone()
+                if row is not None:
+                    return self.row_to_dict(row)
+            if question_id:
+                row_id = self._save_options_by_id_conn(
+                    conn,
+                    course_str,
+                    exam_str,
+                    _as_text(question_id),
+                    opts,
+                    question_type=question_type,
+                    content=content,
+                    course_name=course_name,
+                )
+                row = conn.execute(
+                    "SELECT * FROM zhidao_questions WHERE id=?", (row_id,)
+                ).fetchone()
+                if row is not None:
+                    return self.row_to_dict(row)
+            return None
 
         return self._db.write(action)
 

@@ -243,26 +243,26 @@ class AiSmartMasteryUnitTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             cache_path = Path(tmp) / "mastery_answers.json"
-            cache = mastery_mod.AnswerCache(cache_path)
-            cache.put("下列哪项属于线性结构？", {"letters": ["A", "C"]}, ["栈", "树", "队列"])
-            cache.put("简述时间复杂度的含义", {"text": "表示算法执行时间随规模增长的趋势"})
-            cache.put("填空题示例", {"values": ["O(n)", "O(1)"]})
-            # Empty answer is ignored
-            cache.put("无效题", {})
+            with mastery_mod.AnswerCache(cache_path) as cache:
+                cache.put("下列哪项属于线性结构？", {"letters": ["A", "C"]}, ["栈", "树", "队列"])
+                cache.put("简述时间复杂度的含义", {"text": "表示算法执行时间随规模增长的趋势"})
+                cache.put("填空题示例", {"values": ["O(n)", "O(1)"]})
+                # Empty answer is ignored
+                cache.put("无效题", {})
 
-            self.assertEqual(
-                cache.get("下列哪项属于线性结构？"),
-                {"letters": ["A", "C"]},
-            )
-            self.assertEqual(
-                cache.get("简述时间复杂度的含义"),
-                {"text": "表示算法执行时间随规模增长的趋势"},
-            )
-            self.assertEqual(
-                cache.get("填空题示例"),
-                {"values": ["O(n)", "O(1)"]},
-            )
-            self.assertIsNone(cache.get("无效题"))
+                self.assertEqual(
+                    cache.get("下列哪项属于线性结构？"),
+                    {"letters": ["A", "C"]},
+                )
+                self.assertEqual(
+                    cache.get("简述时间复杂度的含义"),
+                    {"text": "表示算法执行时间随规模增长的趋势"},
+                )
+                self.assertEqual(
+                    cache.get("填空题示例"),
+                    {"values": ["O(n)", "O(1)"]},
+                )
+                self.assertIsNone(cache.get("无效题"))
             # Normalization converts legacy "A、B" into letters while keeping prose text intact
             self.assertEqual(
                 mastery_mod.AnswerCache._normalize_record({"text": "A、B、C"}),

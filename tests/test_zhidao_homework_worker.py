@@ -226,6 +226,7 @@ class HomeworkWorkerLifecycleTests(unittest.TestCase):
         self.store = AiQuestionStore(
             db_path=root / "bank.db", data_root=root, migrate=False
         )
+        self.addCleanup(self.store.close)
         self.questions = [
             _dto("q1", 1, "1+1=?", [(11, "1"), (12, "2"), (13, "3")]),
             _dto("q2", 2, "选出偶数", [(21, "2"), (22, "4"), (23, "5")]),
@@ -1053,6 +1054,7 @@ class HomeworkScanTests(unittest.TestCase):
         self.store = AiQuestionStore(
             db_path=root / "bank.db", data_root=root, migrate=False
         )
+        self.addCleanup(self.store.close)
 
     def _worker(self, api):
         worker = ZhidaoHomeworkWorker(
@@ -1345,6 +1347,7 @@ class HomeworkHttpCaptchaTests(unittest.TestCase):
         self.store = AiQuestionStore(
             db_path=root / "bank.db", data_root=root, migrate=False
         )
+        self.addCleanup(self.store.close)
         self.payload = _payload(_dto("q1", 1, "1+1=?", ((1, "2"), (2, "3"))))
 
     def _worker(self, api, answerer, analysis_api=None, **kwargs):

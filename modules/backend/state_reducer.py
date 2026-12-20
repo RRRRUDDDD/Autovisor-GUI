@@ -91,8 +91,19 @@ def parse_ratio(value) -> tuple[int, int] | None:
     return idx, total
 
 
+COMPLETED_LESSONS_LIMIT = 500
+
+
 def _clamp_pct(value: float) -> float:
     return max(0.0, min(100.0, float(value)))
+
+
+def _append_completed_lesson(state: dict, entry: dict) -> None:
+    items = state["completedLessons"]
+    items.append(entry)
+    overflow = len(items) - COMPLETED_LESSONS_LIMIT
+    if overflow > 0:
+        del items[:overflow]
 
 
 def _handle_current_course(state: dict, fields: dict) -> bool:
@@ -123,7 +134,7 @@ def _handle_lesson_done(state: dict, fields: dict) -> bool:
         return False
     title = str(fields["标题"]).strip()
     if title:
-        state["completedLessons"].append({"title": title, "time": format_hms_local()})
+        _append_completed_lesson(state, {"title": title, "time": format_hms_local()})
         state["lessonProgress"] = 100.0
         state["needsAttention"] = ""
     elapsed = fields.get("已学分钟")
@@ -154,7 +165,7 @@ def _handle_ai_resource_done(state: dict, fields: dict) -> bool:
     title = str(fields.get("标题") or "").strip()
     if not title:
         return False
-    state["completedLessons"].append({"title": title, "time": format_hms_local()})
+    _append_completed_lesson(state, {"title": title, "time": format_hms_local()})
     state["lessonProgress"] = 100.0
     return True
 
@@ -163,8 +174,8 @@ def _handle_ai_resource_review_done(state: dict, fields: dict) -> bool:
     title = str(fields.get("标题") or "").strip()
     if not title:
         return False
-    state["completedLessons"].append(
-        {"title": f"{title}（复习）", "time": format_hms_local()}
+    _append_completed_lesson(
+        state, {"title": f"{title}（复习）", "time": format_hms_local()}
     )
     state["lessonProgress"] = 100.0
     return True
@@ -212,8 +223,8 @@ def _handle_kp_done(state: dict, fields: dict) -> bool:
     kp_name = str(fields["名称"])
     pct = _clamp_pct(after)
     state["lessonProgress"] = pct
-    state["completedLessons"].append(
-        {"title": f"{kp_name}（掌握度 {pct:g}%）", "time": format_hms_local()}
+    _append_completed_lesson(
+        state, {"title": f"{kp_name}（掌握度 {pct:g}%）", "time": format_hms_local()}
     )
     return True
 
@@ -300,7 +311,7 @@ def _handle_kp_exam_result(state: dict, fields: dict) -> bool:
     if all_correct:
         if kp_name:
             label = f"{kp_name}（接口考试 {score}）" if score else f"{kp_name}（接口考试）"
-            state["completedLessons"].append({"title": label, "time": format_hms_local()})
+            _append_completed_lesson(state, {"title": label, "time": format_hms_local()})
         state["lessonProgress"] = 100.0
         state["progressDesc"] = f"接口考试完成 {score}" if score else "接口考试完成"
         return True
@@ -356,11 +367,12 @@ def _make_zhidao_assessment_handler(
                     suffix = "已提交"
                 else:
                     suffix = "已保存"
-                state["completedLessons"].append(
+                _append_completed_lesson(
+                    state,
                     {
                         "title": f"{item_name}（{event_name}·{suffix}）",
                         "time": format_hms_local(),
-                    }
+                    },
                 )
             ratio = parse_ratio(seq_text)
             if ratio is not None:

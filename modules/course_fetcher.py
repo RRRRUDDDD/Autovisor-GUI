@@ -1,7 +1,9 @@
 # encoding=utf-8
 """从智慧树接口与学生主页自动拉取账号课程清单，并可选写回 config.ini。"""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from functools import lru_cache
 import json
 import math
 import os
@@ -729,7 +731,7 @@ def append_courses_to_config(config_path: str, courses: list[FetchedCourse]) -> 
             in_course_section = stripped.lower() == "[course-url]"
             continue
         if in_course_section:
-            match = re.match(r"^([ \t]*URL\d+[ \t]*=[ \t]*)$", line, flags=re.IGNORECASE)
+            match = _EMPTY_URL_SLOT_RE.match(line)
             if match:
                 empty_slot_indices.append((idx, match.group(1)))
 
@@ -759,6 +761,10 @@ def append_courses_to_config(config_path: str, courses: list[FetchedCourse]) -> 
     return added
 
 
+_EMPTY_URL_SLOT_RE = re.compile(r"^([ \t]*URL\d+[ \t]*=[ \t]*)$", flags=re.IGNORECASE)
+
+
+@lru_cache(maxsize=16)
 def _load_script(filename: str) -> str:
     from modules.utils import get_resource_path
 
@@ -768,17 +774,9 @@ def _load_script(filename: str) -> str:
 
 
 def _has_host_cookie(session, host: str, name: str) -> bool:
-    jar = getattr(session, "cookies", None)
-    if jar is None:
-        return False
-    host_lower = host.lower()
-    for cookie in jar:
-        c_name = getattr(cookie, "name", "")
-        c_val = getattr(cookie, "value", "")
-        c_domain = str(getattr(cookie, "domain", "") or "").lstrip(".").lower()
-        if c_name == name and c_val and (not c_domain or c_domain == host_lower or host_lower.endswith("." + c_domain)):
-            return True
-    return False
+    from modules.http_utils import has_host_cookie
+
+    return has_host_cookie(session, host, name, allow_empty_domain=True)
 
 
 def _is_auth_error(exc: Exception) -> bool:
@@ -1156,15 +1154,92 @@ def fetch_courses_via_api(
             display_name = prof_name or display_name
             school_name = prof_school or school_name
 
-        share_valid, zhidao_courses = _fetch_share_courses_api(
-            client, _ensure_online_sso_once, sso_state, logger=logger
-        )
-        ai_valid, ai_courses = _fetch_ai_courses_api(
-            client, _ensure_online_sso_once, sso_state, logger=logger
-        )
-        hike_valid, hike_courses = _fetch_hike_courses_api(
-            client, uuid, own_client=own_client, logger=logger
-        )
+        if own_client and isinstance(client.session, requests.Session):
+            def _make_worker_client():
+                worker = ZhsApiClient(
+                    [],
+                    proxy=proxy,
+                    total_retries=1,
+                    timeout=_API_FETCH_TIMEOUT,
+                )
+                old_sess = worker.session
+                worker.session = client.clone_session(total_retries=1)
+                try:
+                    old_sess.close()
+                except Exception:
+                    pass
+                return worker
+
+            def _merge_worker_cookies(worker) -> None:
+                try:
+                    with client.lock:
+                        for cookie in list(worker.session.cookies):
+                            try:
+                                client.session.cookies.set_cookie(cookie)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+
+            def _run_share():
+                w = _make_worker_client()
+                w_sso = {"refreshed": bool(sso_state["refreshed"])}
+
+                def _w_ensure():
+                    if w_sso["refreshed"]:
+                        return
+                    w_sso["refreshed"] = True
+                    _refresh_onlineservice_sso(w)
+
+                try:
+                    return _fetch_share_courses_api(w, _w_ensure, w_sso, logger=logger)
+                finally:
+                    _merge_worker_cookies(w)
+                    w.close()
+
+            def _run_ai():
+                w = _make_worker_client()
+                w_sso = {"refreshed": bool(sso_state["refreshed"])}
+
+                def _w_ensure():
+                    if w_sso["refreshed"]:
+                        return
+                    w_sso["refreshed"] = True
+                    _refresh_onlineservice_sso(w)
+
+                try:
+                    return _fetch_ai_courses_api(w, _w_ensure, w_sso, logger=logger)
+                finally:
+                    _merge_worker_cookies(w)
+                    w.close()
+
+            def _run_hike():
+                if not uuid:
+                    return False, []
+                w = _make_worker_client()
+                try:
+                    return _fetch_hike_courses_api(w, uuid, own_client=True, logger=logger)
+                finally:
+                    _merge_worker_cookies(w)
+                    w.close()
+
+            with ThreadPoolExecutor(max_workers=3, thread_name_prefix="zhs-courses") as pool:
+                fut_share = pool.submit(_run_share)
+                fut_ai = pool.submit(_run_ai)
+                fut_hike = pool.submit(_run_hike)
+                share_valid, zhidao_courses = fut_share.result()
+                ai_valid, ai_courses = fut_ai.result()
+                hike_valid, hike_courses = fut_hike.result()
+        else:
+            share_valid, zhidao_courses = _fetch_share_courses_api(
+                client, _ensure_online_sso_once, sso_state, logger=logger
+            )
+            ai_valid, ai_courses = _fetch_ai_courses_api(
+                client, _ensure_online_sso_once, sso_state, logger=logger
+            )
+            hike_valid, hike_courses = _fetch_hike_courses_api(
+                client, uuid, own_client=own_client, logger=logger
+            )
 
         session_valid = bool(profile_valid or share_valid or ai_valid or hike_valid)
         merged = dedupe_courses(zhidao_courses + ai_courses + hike_courses)
@@ -1325,5 +1400,11 @@ async def fetch_courses_from_page(
             page.remove_listener("response", _on_response)
         except Exception:
             pass
+        if pending_tasks:
+            for task in pending_tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
+            pending_tasks.clear()
 
     return dedupe_courses(api_courses + captured)

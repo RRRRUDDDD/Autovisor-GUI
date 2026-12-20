@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 
 from modules.llm_client import chat_sync
 from modules.llm_config import (
@@ -58,20 +59,74 @@ def popup_bank_direct_enabled() -> bool:
     )
 
 
+_popup_bank_lock = threading.Lock()
+_popup_bank_helper = None
+_popup_bank_sig = None
+
+
+def close_popup_bank_helper() -> None:
+    """关闭课中弹题复用的外部题库会话（服务停机或配置切换时调用）。"""
+    global _popup_bank_helper, _popup_bank_sig
+    with _popup_bank_lock:
+        helper = _popup_bank_helper
+        _popup_bank_helper = None
+        _popup_bank_sig = None
+    if helper is not None:
+        try:
+            helper.close()
+        except Exception:
+            pass
+
+
+def _get_popup_bank_helper():
+    global _popup_bank_helper, _popup_bank_sig
+    try:
+        conf = _resolve_facade("question_bank_conf", question_bank_conf)()
+    except Exception:
+        return None
+    if not conf.get("token") or "popup_quiz" not in (conf.get("scopes") or []):
+        close_popup_bank_helper()
+        return None
+    proxy = get_runtime_proxy()
+    sig = (
+        str(conf.get("token") or ""),
+        str(conf.get("base_url") or ""),
+        str(conf.get("mode") or ""),
+        tuple(conf.get("scopes") or ()),
+        str(proxy or ""),
+    )
+    old_helper = None
+    with _popup_bank_lock:
+        if _popup_bank_helper is not None and _popup_bank_sig == sig:
+            return _popup_bank_helper
+        old_helper = _popup_bank_helper
+        from modules.answer_service import QuestionBankHelper
+
+        _popup_bank_helper = QuestionBankHelper(proxy=proxy, scope="popup_quiz")
+        _popup_bank_sig = sig
+        helper = _popup_bank_helper
+    if old_helper is not None:
+        try:
+            old_helper.close()
+        except Exception:
+            pass
+    return helper
+
+
 def _query_popup_bank(question_text: str, option_texts: list):
-    """课中弹题场景下查询外部题库（仅当配置了 token 且勾选 popup_quiz 作用域时生效）。"""
+    """课中弹题场景下查询外部题库（复用会话避免每题触发 GET /info）。"""
     if not _popup_bank_enabled():
         return None, None
-    from modules.answer_service import QuestionBankHelper
-
-    with QuestionBankHelper(proxy=get_runtime_proxy(), scope="popup_quiz") as helper:
-        res = helper.query_result(question_text, option_texts, 1)
-        if res is None:
-            return None, None
-        direct_idxs = helper.resolve_direct_options(res, option_texts, 1)
-        if direct_idxs:
-            return direct_idxs[0], res
-        return None, res
+    helper = _get_popup_bank_helper()
+    if helper is None:
+        return None, None
+    res = helper.query_result(question_text, option_texts, 1)
+    if res is None:
+        return None, None
+    direct_idxs = helper.resolve_direct_options(res, option_texts, 1)
+    if direct_idxs:
+        return direct_idxs[0], res
+    return None, res
 
 
 def _build_option_prompt(

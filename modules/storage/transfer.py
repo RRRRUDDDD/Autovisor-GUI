@@ -143,13 +143,17 @@ class StoreTransferService:
                     "SELECT COUNT(*) AS n FROM ai_questions WHERE course_id=?",
                     (str(course_id),),
                 ).fetchone()["n"]
-            return int(zhidao), int(ai)
+            meta_row = conn.execute(
+                "SELECT value FROM meta WHERE key=?", ("legacy_json_migrated",)
+            ).fetchone()
+            migrated = meta_row is not None and meta_row["value"] == "1"
+            return int(zhidao), int(ai), migrated
 
-        zhidao, ai = self._db.read(action)
+        zhidao, ai, legacy_migrated = self._db.read(action)
         return {
             "db_path": str(self._db.db_path),
             "schema_version": SCHEMA_VERSION,
             "zhidao_questions": zhidao,
             "ai_questions": ai,
-            "legacy_migrated": self._db.get_meta("legacy_json_migrated") == "1",
+            "legacy_migrated": legacy_migrated,
         }

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import requests
 
@@ -104,6 +105,7 @@ class AiAnalysisApi:
             "runId": None,
         }
         response = None
+        deadline = time.monotonic() + max(1.0, float(timeout or ANALYSIS_TIMEOUT))
         try:
             response = self.session.post(
                 ANALYSIS_RUN_URL,
@@ -114,7 +116,7 @@ class AiAnalysisApi:
                 proxies=self._proxies(),
             )
             response.raise_for_status()
-            return self._read_sse(response)
+            return self._read_sse(response, deadline=deadline)
         except Exception:
             return ""
         finally:
@@ -126,7 +128,7 @@ class AiAnalysisApi:
                     pass
 
     @staticmethod
-    def _read_sse(response) -> str:
+    def _read_sse(response, *, deadline: float | None = None) -> str:
         parts: list[str] = []
         try:
             # 不使用 requests 的自动解码: 缺省 ISO-8859-1 会让中文乱码.
@@ -134,6 +136,8 @@ class AiAnalysisApi:
         except Exception:
             return ""
         for raw_line in iterator:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             if isinstance(raw_line, bytes):
                 raw_line = raw_line.decode("utf-8", "replace")
             line = _text(raw_line)

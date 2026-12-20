@@ -121,13 +121,22 @@ class AnswerCache:
 
     def get(self, question: str) -> dict | None:
         """返回 {'letters': [...]} / {'text': ...} / {'values': [...]}."""
+        key = cache_key(question)
+        cached = self.items.get(key) if key else None
+        if cached is not None:
+            normalized = self._normalize_record(cached)
+            if normalized is not None:
+                return normalized
         stored = self.store.search_in_course("", question)
         if not stored:
             return None
-        return self._normalize_record(
+        result = self._normalize_record(
             stored.get("question_dict"),
             fallback_answer=str(stored.get("answer") or ""),
         )
+        if result is not None and key and stored.get("match") == "cache_key":
+            self.items[key] = result
+        return result
 
     def put(self, question: str, answer: dict, options: list[str] | None = None):
         if not answer or not (
@@ -160,6 +169,17 @@ class AnswerCache:
     def save(self):
         """保留空方法兼容旧调用方；所有写入已由 put() 直连 SQLite 持久化。"""
         return None
+
+    def close(self) -> None:
+        close_fn = getattr(self.store, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
 
 
 async def read_mastery(page: Page) -> int | None:
@@ -971,8 +991,13 @@ async def enumerate_nodes(page: Page, course_url: str, timeout_ms: int = 40_000)
             return
         collected[url] = text
 
+    pending_tasks: set[asyncio.Task] = set()
+
     def handler(response):
-        asyncio.ensure_future(on_response(response))
+        task = asyncio.ensure_future(on_response(response))
+        pending_tasks.add(task)
+        task.add_done_callback(pending_tasks.discard)
+
     page.on("response", handler)
     try:
         await page.goto(course_url, wait_until="domcontentloaded")
@@ -992,6 +1017,12 @@ async def enumerate_nodes(page: Page, course_url: str, timeout_ms: int = 40_000)
             page.remove_listener("response", handler)
         except Exception as exc:
             _mod_logger.debug(f"卸载知识点枚举响应监听失败: {exc}")
+        if pending_tasks:
+            for task in list(pending_tasks):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*list(pending_tasks), return_exceptions=True)
+            pending_tasks.clear()
 
     nodes: list[dict] = []
     for text in collected.values():

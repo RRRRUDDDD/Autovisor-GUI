@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 import time
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -126,28 +127,138 @@ def _flatten_answer(record: dict) -> str:
     return _as_text(record.get("text"))
 
 
+class _ConnHolder:
+    """线程局部 SQLite 连接持有器，线程退出或对象回收时自动关闭句柄。"""
+
+    __slots__ = ("conn", "__weakref__")
+
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn: sqlite3.Connection | None = conn
+
+    def close(self) -> None:
+        conn = self.conn
+        if conn is None:
+            return
+        self.conn = None
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    def __del__(self) -> None:
+        self.close()
+
+
+_ALL_DATABASES_LOCK = threading.Lock()
+_ALL_DATABASES: weakref.WeakSet[SqliteDatabase] = weakref.WeakSet()
+_SCHEMA_INIT_LOCK = threading.Lock()
+_INITIALIZED_DB_PATHS: dict[str, tuple[int, int]] = {}
+
+
+def close_all_databases() -> None:
+    """关闭本进程所有活跃 SqliteDatabase 的线程局部复用连接（用于服务停机清理）。"""
+    with _ALL_DATABASES_LOCK:
+        dbs = list(_ALL_DATABASES)
+    for db in dbs:
+        try:
+            db.close()
+        except Exception:
+            pass
+
+
 class SqliteDatabase:
-    """线程安全的短连接 SQLite 封装 (WAL + busy_timeout + 写锁重试)."""
+    """线程安全的连接复用 SQLite 封装 (WAL + busy_timeout + 写锁重试)."""
 
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.lock = threading.RLock()
+        self._local = threading.local()
+        self._holders_lock = threading.Lock()
+        self._holders: weakref.WeakSet[_ConnHolder] = weakref.WeakSet()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with _ALL_DATABASES_LOCK:
+            _ALL_DATABASES.add(self)
         self.init_schema()
+
+    def _schema_cache_key(self) -> str | None:
+        raw = str(self.db_path)
+        if raw == ":memory:" or raw.startswith("file::memory:"):
+            return None
+        try:
+            return str(self.db_path.resolve())
+        except OSError:
+            return raw
+
+    def _file_identity(self) -> tuple[int, int] | None:
+        try:
+            st = self.db_path.stat()
+        except OSError:
+            return None
+        if st.st_size <= 0:
+            return None
+        return (st.st_dev, st.st_ino)
 
     def connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(
             str(self.db_path),
             timeout=BUSY_TIMEOUT_MS / 1000,
             isolation_level=None,
+            check_same_thread=False,
         )
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         conn.execute("PRAGMA synchronous=NORMAL")
         return conn
 
-    def init_schema(self) -> None:
+    def _get_thread_conn(self) -> sqlite3.Connection:
+        holder: _ConnHolder | None = getattr(self._local, "holder", None)
+        if holder is not None and holder.conn is not None:
+            return holder.conn
+        conn = self.connect()
+        holder = _ConnHolder(conn)
+        self._local.holder = holder
+        with self._holders_lock:
+            self._holders.add(holder)
+        return conn
+
+    def _drop_thread_conn(self) -> None:
+        holder: _ConnHolder | None = getattr(self._local, "holder", None)
+        self._local.holder = None
+        if holder is not None:
+            holder.close()
+            with self._holders_lock:
+                self._holders.discard(holder)
+
+    def close(self) -> None:
+        """显式关闭当前数据库实例在所有线程上的复用连接。"""
+        with self._holders_lock:
+            holders = list(self._holders)
+            self._holders.clear()
+        for holder in holders:
+            holder.close()
+        self._local.holder = None
+
+    def __enter__(self) -> SqliteDatabase:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def init_schema(self, *, force: bool = False) -> None:
+        cache_key = self._schema_cache_key()
+        if not force and cache_key is not None:
+            ident = self._file_identity()
+            if ident is not None:
+                with _SCHEMA_INIT_LOCK:
+                    if _INITIALIZED_DB_PATHS.get(cache_key) == ident:
+                        return
         with self.lock:
+            if not force and cache_key is not None:
+                ident = self._file_identity()
+                if ident is not None:
+                    with _SCHEMA_INIT_LOCK:
+                        if _INITIALIZED_DB_PATHS.get(cache_key) == ident:
+                            return
             conn = sqlite3.connect(str(self.db_path), timeout=BUSY_TIMEOUT_MS / 1000)
             try:
                 conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
@@ -157,33 +268,43 @@ class SqliteDatabase:
                 conn.commit()
             finally:
                 conn.close()
+            if cache_key is not None:
+                ident = self._file_identity()
+                if ident is not None:
+                    with _SCHEMA_INIT_LOCK:
+                        _INITIALIZED_DB_PATHS[cache_key] = ident
 
     @contextmanager
     def write_cursor(self):
         with self.lock:
-            conn = self.connect()
+            conn = self._get_thread_conn()
+            started_tx = False
             try:
-                conn.execute("BEGIN IMMEDIATE")
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                    started_tx = True
                 yield conn
-                if conn.in_transaction:
+                if started_tx and conn.in_transaction:
                     conn.execute("COMMIT")
+            except sqlite3.ProgrammingError:
+                self._drop_thread_conn()
+                raise
             except Exception:
-                if conn.in_transaction:
+                if started_tx and conn.in_transaction:
                     try:
                         conn.execute("ROLLBACK")
                     except sqlite3.Error as rb_exc:
                         logger.debug(f"SQLite 事务回滚失败: {rb_exc}")
                 raise
-            finally:
-                conn.close()
 
     @contextmanager
     def cursor(self):
-        conn = self.connect()
+        conn = self._get_thread_conn()
         try:
             yield conn
-        finally:
-            conn.close()
+        except sqlite3.ProgrammingError:
+            self._drop_thread_conn()
+            raise
 
     def write(self, action):
         last_error = None
@@ -228,6 +349,7 @@ class SqliteDatabase:
     def checkpoint_and_vacuum(self) -> None:
         try:
             with self.lock:
+                self.close()
                 conn = sqlite3.connect(
                     str(self.db_path),
                     timeout=BUSY_TIMEOUT_MS / 1000,

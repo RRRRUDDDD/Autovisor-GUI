@@ -25,9 +25,23 @@ from modules.text_utils import (
 
 logger = Logger()
 
-# 同一 URL 10 分钟内不重复作答
+# 同一 URL 10 分钟内不重复作答（带上限裁剪避免长跑内存增长）
 ANSWERED = {}
 _ANSWER_COOLDOWN = 600
+_ANSWERED_LIMIT = 512
+
+
+def _record_answered(url: str, now: float) -> None:
+    ANSWERED[url] = now
+    if len(ANSWERED) <= _ANSWERED_LIMIT:
+        return
+    expired = [k for k, ts in ANSWERED.items() if now - ts >= _ANSWER_COOLDOWN]
+    for k in expired:
+        ANSWERED.pop(k, None)
+    overflow = len(ANSWERED) - _ANSWERED_LIMIT
+    if overflow > 0:
+        for k in list(ANSWERED.keys())[:overflow]:
+            ANSWERED.pop(k, None)
 # 智慧树 AI 连续失败后暂时冷却, 避免每次弹题/测验页都反复等超时
 _ZHIDAO_COOLDOWN = 120
 _ZHIDAO_FAILED_UNTIL = 0.0
@@ -762,14 +776,14 @@ async def auto_answer_new_page(page, config=None):
             logger.debug(f"检测到考试列表/学习报告页, 跳过自动答题: {url}")
             return
         if homework.is_homework_url(url):
-            ANSWERED[url] = now
+            _record_answered(url, now)
             entered = True
             logger.info("捕获到作业/考试答题页, 优先走加密 API 明文作答(图片题回退视觉模型)...")
             logger.event("作业页面捕获", 地址=url)
             await homework.auto_answer_homework(page, config)
             return
         if homework.is_hike_homework_url(url):
-            ANSWERED[url] = now
+            _record_answered(url, now)
             entered = True
             logger.info("捕获到校内课作业/考试答题页, 启动自动逐题作答...")
             logger.event("校内课作业页面捕获", 地址=url)
@@ -780,7 +794,7 @@ async def auto_answer_new_page(page, config=None):
             and getattr(config, "enableReviewExamApi", False)
             and "studentReviewTestOrExam" in url
         ):
-            ANSWERED[url] = now
+            _record_answered(url, now)
             entered = True
             logger.info("捕获到复习/模拟考试页, 改用接口直接作答交卷...")
             logger.event("复习考试捕获", 地址=url)
@@ -801,7 +815,7 @@ async def auto_answer_new_page(page, config=None):
         if len(text.strip()) < 30:
             return
 
-        ANSWERED[url] = now
+        _record_answered(url, now)
         entered = True
         logger.info("捕获到测验页面, 进入逐题自动作答模式...")
         llm_label = llm.provider_label() if llm.enabled() else "未配置大模型"

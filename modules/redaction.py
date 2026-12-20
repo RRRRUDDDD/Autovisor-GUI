@@ -48,8 +48,7 @@ def redact_sensitive(text) -> str:
     for pattern, replacement in _REDACT_RULES:
         value = pattern.sub(replacement, value)
     if value:
-        with _secrets_lock:
-            secrets = sorted(_secrets, key=len, reverse=True)
+        secrets = _sorted_secrets
         for secret in secrets:
             if secret in value:
                 value = value.replace(secret, "***REDACTED***")
@@ -73,8 +72,45 @@ def redact_argv(argv) -> str:
 # ---- 通知专用增强脱敏（预编译正则，修复多行贪婪吞字问题） ----
 
 _SECRETS_LIMIT = 512
-_secrets: dict[str, None] = {}
 _secrets_lock = threading.RLock()
+_sorted_secrets: tuple[str, ...] = ()
+
+
+class _TrackedSecrets(dict):
+    """在任何原地修改（含测试 clear/update）时自动刷新按长度降序的预排序快照。"""
+
+    def _sync(self) -> None:
+        global _sorted_secrets
+        _sorted_secrets = tuple(sorted(self.keys(), key=len, reverse=True))
+
+    def __setitem__(self, key, value) -> None:
+        super().__setitem__(key, value)
+        self._sync()
+
+    def __delitem__(self, key) -> None:
+        super().__delitem__(key)
+        self._sync()
+
+    def clear(self) -> None:
+        super().clear()
+        self._sync()
+
+    def update(self, *args, **kwargs) -> None:
+        super().update(*args, **kwargs)
+        self._sync()
+
+    def pop(self, *args):
+        res = super().pop(*args)
+        self._sync()
+        return res
+
+    def popitem(self):
+        res = super().popitem()
+        self._sync()
+        return res
+
+
+_secrets: dict[str, None] = _TrackedSecrets()
 
 _SENSITIVE_FIELDS = (
     r"(?:password|passwd|pwd|cookies?|set-cookie|authorization|api[_-]?key|key|"
@@ -127,10 +163,9 @@ def register_config(config) -> None:
 def redact_notification(value) -> str:
     """通知正文脱敏：按行匹配敏感容器/Cookie，保留多行通知其余内容。"""
     text = str(value)
-    with _secrets_lock:
-        secrets = sorted(_secrets, key=len, reverse=True)
-    for secret in secrets:
-        text = text.replace(secret, "[redacted]")
+    for secret in _sorted_secrets:
+        if secret in text:
+            text = text.replace(secret, "[redacted]")
     text = _COOKIE_JAR_RE.sub("[redacted cookies]", text)
     text = _BEARER_RE.sub("Bearer [redacted]", text)
     text = _API_KEY_RE.sub("[redacted]", text)

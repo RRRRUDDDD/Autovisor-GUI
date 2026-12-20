@@ -36,6 +36,21 @@ class HomeworkReviewCoordinator:
         exam_key: str,
     ) -> dict | None:
         eid = question.get("eid")
+        question_id = question.get("question_id")
+        if not eid and not question_id:
+            return None
+        remember_fn = getattr(store, "remember_zhidao_question", None)
+        if callable(remember_fn):
+            return remember_fn(
+                course,
+                exam_key,
+                eid=eid,
+                question_id=question_id,
+                options=question.get("options") or [],
+                question_type=str(question.get("type", 1)),
+                content=_plain(question.get("content")),
+                course_name=course_name,
+            )
         if eid:
             store.save_options_by_eid(
                 course,
@@ -49,7 +64,6 @@ class HomeworkReviewCoordinator:
             row = store.get_by_eid(course, eid, exam_key)
             if row:
                 return row
-        question_id = question.get("question_id")
         if question_id:
             store.save_options_by_id(
                 course,
@@ -72,14 +86,23 @@ class HomeworkReviewCoordinator:
         exam_key: str,
     ) -> dict | None:
         """eid -> 选项哈希 -> 题干, 同卷优先并支持同课程跨测验题库兜底."""
-        same_exam_row = None
         eid = question.get("eid")
+        hashed = option_hash(question.get("options") or [])
+        content = _plain(question.get("content"))
+        find_fn = getattr(store, "find_zhidao_row", None)
+        if callable(find_fn):
+            return find_fn(
+                course,
+                exam_key,
+                eid=eid,
+                hashed=hashed,
+                content=content,
+            )
+        same_exam_row = None
         if eid:
             same_exam_row = store.get_by_eid(course, eid, exam_key)
-        hashed = option_hash(question.get("options") or [])
         if same_exam_row is None and hashed:
             same_exam_row = store.find_by_hash(course, hashed, exam_key)
-        content = _plain(question.get("content"))
         if same_exam_row is None and content:
             same_exam_row = store.find_by_content(course, content, exam_key)
 

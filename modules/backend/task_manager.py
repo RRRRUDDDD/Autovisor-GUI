@@ -68,10 +68,10 @@ async def _solve_captcha_via_cdp(
     """连接 GUI 登录浏览器, 识别并完成易盾/腾讯滑块或腾讯点选验证。"""
     from playwright.async_api import async_playwright
 
-    from modules.click_captcha import resolve_click_captcha_target, solve_click_captcha
+    from modules.captcha.click_captcha import resolve_click_captcha_target, solve_click_captcha
     from modules.login import is_login_page
-    from modules.slider import resolve_captcha_target, slider_verify
-    from modules.tencent_slider import resolve_tencent_slider_target
+    from modules.captcha.slider import resolve_captcha_target, slider_verify
+    from modules.captcha.tencent_slider import resolve_tencent_slider_target
 
     bs_mod = sys.modules.get("backend_server")
     loader = getattr(bs_mod, "_load_captcha_modules", _load_captcha_modules)
@@ -149,7 +149,9 @@ class TaskManager:
         self._pending_state_dirty = False
         self._pending_snapshot_reset = False
         self._pending_logs: list[dict] = []
-        self._broadcast_timer: threading.Timer | None = None
+        self._broadcast_handle: asyncio.TimerHandle | None = None
+        self._broadcast_gen = 0
+        self._broadcast_scheduled = False
         self._last_flush_at = 0.0
 
         # 独立 asyncio 事件循环线程，避免阻塞 HTTP 服务线程
@@ -166,6 +168,10 @@ class TaskManager:
     def _run_loop(self):
         asyncio.set_event_loop(self._loop)
         self._loop.run_forever()
+
+    def status(self) -> str:
+        with self._lock:
+            return str(self._state["status"])
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -210,10 +216,22 @@ class TaskManager:
                     pass
                 return
 
+    def _cancel_broadcast_locked(self) -> None:
+        self._broadcast_gen += 1
+        self._broadcast_scheduled = False
+        handle = self._broadcast_handle
+        self._broadcast_handle = None
+        if handle is not None:
+            try:
+                if threading.current_thread() is self._loop_thread:
+                    handle.cancel()
+                elif not self._loop.is_closed():
+                    self._loop.call_soon_threadsafe(handle.cancel)
+            except RuntimeError:
+                pass
+
     def _flush_pending_locked(self) -> None:
-        if self._broadcast_timer is not None:
-            self._broadcast_timer.cancel()
-            self._broadcast_timer = None
+        self._cancel_broadcast_locked()
         if not self._subscribers:
             self._pending_snapshot_reset = False
             self._pending_state_dirty = False
@@ -248,11 +266,20 @@ class TaskManager:
         for q in list(self._subscribers):
             self._enqueue_subscriber_locked(q, frames)
 
-    def _flush_coalesced(self, timer: threading.Timer) -> None:
+    def _schedule_flush_on_loop(self, delay: float, gen: int) -> None:
         with self._lock:
-            if self._broadcast_timer is not timer:
+            if gen != self._broadcast_gen or self._closed:
                 return
-            self._broadcast_timer = None
+            self._broadcast_handle = self._loop.call_later(
+                delay, self._flush_coalesced, gen
+            )
+
+    def _flush_coalesced(self, gen: int) -> None:
+        with self._lock:
+            if gen != self._broadcast_gen:
+                return
+            self._broadcast_handle = None
+            self._broadcast_scheduled = False
             if self._closed:
                 return
             self._flush_pending_locked()
@@ -285,14 +312,19 @@ class TaskManager:
             self._flush_pending_locked()
             return
 
-        if self._broadcast_timer is None and not self._closed:
+        if not self._broadcast_scheduled and not self._closed:
             delay = max(0.01, SSE_COALESCE_SECS - elapsed)
-            timer_holder: list[threading.Timer] = []
-            timer = threading.Timer(delay, lambda: self._flush_coalesced(timer_holder[0]))
-            timer_holder.append(timer)
-            timer.daemon = True
-            self._broadcast_timer = timer
-            timer.start()
+            gen = self._broadcast_gen
+            self._broadcast_scheduled = True
+            try:
+                if self._loop.is_closed():
+                    raise RuntimeError("event loop closed")
+                self._loop.call_soon_threadsafe(
+                    self._schedule_flush_on_loop, delay, gen
+                )
+            except RuntimeError:
+                self._broadcast_scheduled = False
+                self._flush_pending_locked()
 
     def subscribe(self) -> queue.Queue:
         q: queue.Queue = queue.Queue(maxsize=64)
@@ -533,6 +565,20 @@ class TaskManager:
                 self._broadcast_locked(urgent=True)
             return self._snapshot_locked()
 
+    def _notify_subscribers_shutdown_locked(self) -> None:
+        for q in list(self._subscribers):
+            try:
+                q.put_nowait(None)
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    q.put_nowait(None)
+                except queue.Full:
+                    pass
+
     def shutdown(self):
         with self._lock:
             if self._closed:
@@ -541,9 +587,8 @@ class TaskManager:
             self._cancel_requested = True
             if self._cancel_event is not None:
                 self._cancel_event.set()
-            if self._broadcast_timer is not None:
-                self._broadcast_timer.cancel()
-                self._broadcast_timer = None
+            self._cancel_broadcast_locked()
+            self._notify_subscribers_shutdown_locked()
         try:
             self.stop_task(wait_timeout=3.0)
         except Exception as exc:
@@ -591,9 +636,10 @@ class TaskManager:
             except Exception as exc:
                 _LOG.debug("关闭事件循环资源失败: %s", exc)
         try:
-            from modules import llm
+            from modules import llm, quiz_llm
 
             llm.close_all_http_sessions()
+            quiz_llm.close_popup_bank_helper()
         except Exception as exc:
             _LOG.debug("关闭 LLM HTTP 会话失败: %s", exc)
 
@@ -715,7 +761,11 @@ class TaskManager:
         cookie_path = get_runtime_path_fn("data", "cookies.json")
         autovisor_mod.COOKIE_PATH = cookie_path
         llm_mod.reset_cache()
-        llm_mod.set_proxy(getattr(config, "proxy", ""))
+        proxy_value = getattr(config, "proxy", "")
+        llm_mod.set_proxy(proxy_value)
+        from modules.captcha.captcha_common import set_captcha_proxy
+
+        set_captcha_proxy(proxy_value)
         with notifier_cls.from_config(config, logger=logger) as notifier_preview:
             configured_channels = ",".join(notifier_preview.configured_channels()) or "未配置"
         logger.context(配置文件=config_path, 任务模式=mode)
@@ -820,19 +870,15 @@ class TaskManager:
                     return msg_text
         return f"任务异常结束（退出码 {exit_code}），请查看日志"
 
-    def _apply_shutdown_outcome_locked(self, run_id: int, shutdown_info: dict) -> None:
+    def _apply_shutdown_outcome_locked(self, shutdown_info: dict) -> bool:
         if shutdown_info.get("state") == "scheduled" and (
             self._state["status"] == "cancelled"
             or self._shutdown_cancelled_for_run
             or self._closed
         ):
-            try:
-                self._shutdown_manager.cancel(run_id)
-            except Exception as exc:
-                _LOG.debug("取消竞态期间触发的自动关机计划失败: %s", exc)
             self._state["shutdownOnComplete"] = False
             self._state["shutdown"] = {"state": "cancelled"}
-            return
+            return True
 
         self._state["shutdown"] = shutdown_info
         if shutdown_info.get("state") == "scheduled":
@@ -844,14 +890,14 @@ class TaskManager:
         elif shutdown_info.get("state") == "failed":
             err_detail = shutdown_info.get("error") or "系统拒绝了关机请求"
             self._push_log_locked("error", f"自动关机启动失败：{err_detail}")
+        return False
 
     def _commit_terminal_state_locked(
         self,
-        run_id: int,
         exit_code: int,
         error_msg: str,
         shutdown_info: dict | None,
-    ) -> None:
+    ) -> bool:
         final_attention = str(self._state.get("needsAttention") or "").strip()
         final_critical = bool(self._state.get("criticalFailure"))
         final_critical_reason = str(
@@ -888,9 +934,11 @@ class TaskManager:
                 exit_code, error_msg
             )
 
+        need_cancel_shutdown = False
         if shutdown_info is not None:
-            self._apply_shutdown_outcome_locked(run_id, shutdown_info)
+            need_cancel_shutdown = self._apply_shutdown_outcome_locked(shutdown_info)
         self._broadcast_locked(urgent=True)
+        return need_cancel_shutdown
 
     def _finalize_task_run(
         self,
@@ -937,12 +985,18 @@ class TaskManager:
                         "error": str(exc).strip() or "系统拒绝了关机请求",
                     }
 
+            need_cancel_shutdown = False
             with self._lock:
                 if self._run_id != run_id:
                     return
-                self._commit_terminal_state_locked(
-                    run_id, exit_code, error_msg, shutdown_info
+                need_cancel_shutdown = self._commit_terminal_state_locked(
+                    exit_code, error_msg, shutdown_info
                 )
+            if need_cancel_shutdown:
+                try:
+                    self._shutdown_manager.cancel(run_id)
+                except Exception as exc:
+                    _LOG.debug("取消竞态期间触发的自动关机计划失败: %s", exc)
 
     async def _execute_task(
         self,

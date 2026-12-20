@@ -196,55 +196,79 @@ class AiQuestionRepo:
         *,
         exclude_exam_id: str | None = None,
     ) -> dict | None:
-        """精确 cache_key -> 精确 loose_key -> 同课程 difflib 模糊匹配."""
+        """精确 cache_key -> 精确 loose_key -> 同课程 difflib 模糊匹配（单事务 + 快速剪枝）."""
         course_id = _as_text(course_id)
         target_cache = cache_key(question)
         target_loose = loose_key(question)
         if not target_cache and not target_loose:
             return None
 
-        base = "SELECT * FROM ai_questions WHERE course_id=? AND COALESCE(answer,'')<>''"
+        where = "course_id=? AND COALESCE(answer,'')<>''"
         args: list = [course_id]
         if exclude_exam_id is not None:
-            base += " AND exam_id<>?"
+            where += " AND exam_id<>?"
             args.append(str(exclude_exam_id))
 
-        def fetch(extra: str, extra_args: list):
-            sql = base + extra + " ORDER BY last_updated DESC, id DESC LIMIT 1"
-            row = self._db.read(lambda conn: conn.execute(sql, args + extra_args).fetchone())
-            return None if row is None else self.row_to_dict(row)
+        def action(conn):
+            if target_cache:
+                row = conn.execute(
+                    f"SELECT * FROM ai_questions WHERE {where} AND cache_key=? "
+                    "ORDER BY last_updated DESC, id DESC LIMIT 1",
+                    args + [target_cache],
+                ).fetchone()
+                if row is not None:
+                    data = self.row_to_dict(row)
+                    data["match"] = "cache_key"
+                    return data
 
-        row = fetch(" AND cache_key=?", [target_cache]) if target_cache else None
-        if row is not None:
-            row["match"] = "cache_key"
-            return row
-        row = fetch(" AND loose_key=?", [target_loose]) if target_loose else None
-        if row is not None:
-            row["match"] = "loose"
-            return row
-        if len(target_loose) < FUZZY_MIN_LENGTH:
-            return None
+            if target_loose:
+                row = conn.execute(
+                    f"SELECT * FROM ai_questions WHERE {where} AND loose_key=? "
+                    "ORDER BY last_updated DESC, id DESC LIMIT 1",
+                    args + [target_loose],
+                ).fetchone()
+                if row is not None:
+                    data = self.row_to_dict(row)
+                    data["match"] = "loose"
+                    return data
 
-        window = max(20, int(len(target_loose) * 0.3))
-        low, high = len(target_loose) - window, len(target_loose) + window
+            if len(target_loose) < FUZZY_MIN_LENGTH:
+                return None
 
-        def candidates(conn):
-            sql = (
-                base
-                + " AND loose_key<>'' AND length(loose_key) BETWEEN ? AND ?"
-            )
-            return conn.execute(sql, args + [low, high]).fetchall()
+            window = max(20, int(len(target_loose) * 0.3))
+            low, high = len(target_loose) - window, len(target_loose) + window
+            candidates = conn.execute(
+                f"SELECT id, loose_key FROM ai_questions WHERE {where} "
+                "AND loose_key<>'' AND length(loose_key) BETWEEN ? AND ?",
+                args + [low, high],
+            ).fetchall()
 
-        best, best_ratio = None, 0.0
-        for row in self._db.read(candidates):
-            ratio = difflib.SequenceMatcher(
-                None, target_loose, row["loose_key"] or ""
-            ).ratio()
-            if ratio > best_ratio:
-                best, best_ratio = row, ratio
-        if best is None or best_ratio < FUZZY_RATIO:
-            return None
-        data = self.row_to_dict(best)
-        data["match"] = "fuzzy"
-        data["ratio"] = best_ratio
-        return data
+            best_id = None
+            best_ratio = 0.0
+            for cand in candidates:
+                cand_loose = cand["loose_key"] or ""
+                threshold = best_ratio if best_ratio > FUZZY_RATIO else FUZZY_RATIO
+                matcher = difflib.SequenceMatcher(None, target_loose, cand_loose)
+                if matcher.real_quick_ratio() < threshold:
+                    continue
+                if matcher.quick_ratio() < threshold:
+                    continue
+                ratio = matcher.ratio()
+                if ratio > best_ratio:
+                    best_id = cand["id"]
+                    best_ratio = ratio
+
+            if best_id is None or best_ratio < FUZZY_RATIO:
+                return None
+
+            row = conn.execute(
+                "SELECT * FROM ai_questions WHERE id=?", (best_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            data = self.row_to_dict(row)
+            data["match"] = "fuzzy"
+            data["ratio"] = best_ratio
+            return data
+
+        return self._db.read(action)

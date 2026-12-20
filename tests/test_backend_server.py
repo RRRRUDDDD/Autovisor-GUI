@@ -314,6 +314,9 @@ class TaskManagerUnitTests(unittest.TestCase):
             prev_log_dir = logger_inst.log_dir
             prev_root = logger_inst.runtime_root
             prev_ctx = dict(logger_inst._context)
+            import Autovisor as autovisor_mod
+
+            prev_cookie_path = autovisor_mod.COOKIE_PATH
             prev_data_dir_env = os.environ.get("AUTOVISOR_DATA_DIR")
             os.environ["AUTOVISOR_DATA_DIR"] = tmp
             mgr = TaskManager(tmp)
@@ -346,6 +349,7 @@ class TaskManagerUnitTests(unittest.TestCase):
                 )
             finally:
                 mgr.shutdown()
+                autovisor_mod.COOKIE_PATH = prev_cookie_path
                 if prev_data_dir_env is None:
                     os.environ.pop("AUTOVISOR_DATA_DIR", None)
                 else:
@@ -1141,46 +1145,49 @@ class Phase2TaskCancellationTests(unittest.TestCase):
             from modules.answer_store import AiQuestionStore
 
             store = AiQuestionStore(db_path=os.path.join(tmp, "q.db"), data_root=tmp)
-            hw_worker = ZhidaoHomeworkWorker(
-                hw_api,
-                course_id="c1",
-                store=store,
-                answerer=lambda prompt: '```answer\n["A"]\n```',
-                auto_submit=True,
-                sleep=lambda _: None,
-                cancel_event=hw_ev,
-            )
-            stats = hw_worker.run(
-                recruit_id="r1", course_id="c1", homework_id="h1", stu_exam_id="s1"
-            )
-            self.assertEqual(stats["answered"], 1)
-            self.assertFalse(stats["submitted"])
-            hw_api.submit.assert_not_called()
+            try:
+                hw_worker = ZhidaoHomeworkWorker(
+                    hw_api,
+                    course_id="c1",
+                    store=store,
+                    answerer=lambda prompt: '```answer\n["A"]\n```',
+                    auto_submit=True,
+                    sleep=lambda _: None,
+                    cancel_event=hw_ev,
+                )
+                stats = hw_worker.run(
+                    recruit_id="r1", course_id="c1", homework_id="h1", stu_exam_id="s1"
+                )
+                self.assertEqual(stats["answered"], 1)
+                self.assertFalse(stats["submitted"])
+                hw_api.submit.assert_not_called()
 
-            # 3. ZhidaoExamWorker stops mid-question loop and skips submit
-            ex_ev = threading.Event()
-            ex_api = mock.MagicMock()
-            ex_api.get_save_answer_lock_result.return_value = {"rt": {"lockState": 0}}
-            ex_api.do_exam.return_value = hw_api.do_homework.return_value
-            ex_api.save_student_answer.side_effect = lambda **kwargs: (
-                ex_ev.set(),
-                {"status": "200", "rt": {"statu": "1"}},
-            )[1]
-            ex_worker = ZhidaoExamWorker(
-                ex_api,
-                course_id="c1",
-                store=store,
-                answerer=lambda prompt: '```answer\n["A"]\n```',
-                auto_submit=True,
-                sleep=lambda _: None,
-                cancel_event=ex_ev,
-            )
-            ex_stats = ex_worker.run(
-                recruit_id="r1", course_id="c1", exam_id="e1", student_exam_id="s1", school_id="1"
-            )
-            self.assertEqual(ex_stats["answered"], 1)
-            self.assertFalse(ex_stats["submitted"])
-            ex_api.submit.assert_not_called()
+                # 3. ZhidaoExamWorker stops mid-question loop and skips submit
+                ex_ev = threading.Event()
+                ex_api = mock.MagicMock()
+                ex_api.get_save_answer_lock_result.return_value = {"rt": {"lockState": 0}}
+                ex_api.do_exam.return_value = hw_api.do_homework.return_value
+                ex_api.save_student_answer.side_effect = lambda **kwargs: (
+                    ex_ev.set(),
+                    {"status": "200", "rt": {"statu": "1"}},
+                )[1]
+                ex_worker = ZhidaoExamWorker(
+                    ex_api,
+                    course_id="c1",
+                    store=store,
+                    answerer=lambda prompt: '```answer\n["A"]\n```',
+                    auto_submit=True,
+                    sleep=lambda _: None,
+                    cancel_event=ex_ev,
+                )
+                ex_stats = ex_worker.run(
+                    recruit_id="r1", course_id="c1", exam_id="e1", student_exam_id="s1", school_id="1"
+                )
+                self.assertEqual(ex_stats["answered"], 1)
+                self.assertFalse(ex_stats["submitted"])
+                ex_api.submit.assert_not_called()
+            finally:
+                store.close()
 
     def test_question_bank_error_handling_sqlite_500_store_reuse_and_graceful_shutdown(self):
         import sqlite3

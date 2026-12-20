@@ -270,6 +270,7 @@ class AnswerBank:
         )
         self.exam_test_id = None
         self.items: dict[str, dict] = {}
+        self._owns_store = store is None
         if store is not None:
             self.store = store
         elif explicit_dir:
@@ -280,6 +281,18 @@ class AnswerBank:
             self.store.migrate_course_json_dir(self.course_id, self.base_dir)
         else:
             self.store = AiQuestionStore()
+
+    def close(self) -> None:
+        if self._owns_store and self.store is not None:
+            close_fn = getattr(self.store, "close", None)
+            if callable(close_fn):
+                close_fn()
+
+    def __enter__(self) -> AnswerBank:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
 
     @staticmethod
     def _key(question_id, version: int) -> str:
@@ -351,6 +364,41 @@ class AnswerBank:
             answer_content=record["answer_content"],
             question_dict=record["questionDict"],
         )
+
+    def set_batch(self, entries: list[tuple[object, int, dict]]) -> None:
+        """批量写入多道题答案：合并为单次 SQLite 事务，减少逐题提交开销."""
+        if not entries:
+            return
+        batch_fn = getattr(self.store, "upsert_ai_questions_batch", None)
+        if not callable(batch_fn):
+            for question_id, version, answer in entries:
+                self.set(question_id, version, answer)
+            return
+        batch = []
+        exam_id = str(self.exam_test_id or "")
+        for question_id, version, answer in entries:
+            record = {
+                "version": version,
+                "question": answer.get("question", ""),
+                "answer": answer.get("answer", ""),
+                "answer_content": answer.get("answer_content", ""),
+                "questionDict": answer.get("questionDict", {}),
+            }
+            self.items[self._key(question_id, version)] = record
+            batch.append(
+                {
+                    "course_id": self.course_id,
+                    "exam_id": exam_id,
+                    "question_id": str(question_id),
+                    "version": int(version or 1),
+                    "question_plain": record["question"],
+                    "question_raw": record["question"],
+                    "answer": record["answer"],
+                    "answer_content": record["answer_content"],
+                    "question_dict": record["questionDict"],
+                }
+            )
+        batch_fn(batch)
 
     def save(self, exam_test_id=None) -> None:
         """SQLite 在 set() 时已落盘；若延迟绑定 exam_test_id，则按新 exam_id 批量同步一次。"""
@@ -456,6 +504,7 @@ class ExamApi:
         set_timestamp: bool = True,
         extra_fields: dict | None = None,
         allow_retry: bool = True,
+        session=None,
     ) -> dict:
         """兼容旧方法签名: 按调用参数临时构造策略后走统一 execute 流程."""
         strategy = zhs_api.QueryStrategy(
@@ -473,6 +522,7 @@ class ExamApi:
             method=method,
             extra_fields=extra_fields,
             allow_retry=allow_retry,
+            session=session,
         )
 
     def query_strategy(
@@ -543,17 +593,9 @@ class ExamApi:
 
 
 def _maybe_int(value):
-    if isinstance(value, bool) or value is None:
-        return value
-    if isinstance(value, int):
-        return value
-    text = str(value).strip()
-    if text and text.lstrip("-").isdigit():
-        try:
-            return int(text)
-        except ValueError:
-            return value
-    return value
+    from modules.text_utils import maybe_int
+
+    return maybe_int(value, preserve_unparsed=True)
 
 
 def _safe_int(value, default: int | None = None) -> int | None:

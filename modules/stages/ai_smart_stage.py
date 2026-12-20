@@ -108,8 +108,32 @@ def _nodes_pending_recheck(
     return pending
 
 
+async def _resolve_nodes_payload(
+    page: Page,
+    course_url: str,
+    *,
+    nodes_payload: dict | None = None,
+    nodes_cache: dict | None = None,
+) -> dict:
+    if nodes_payload is not None:
+        return nodes_payload
+    if nodes_cache is not None and isinstance(nodes_cache.get("payload"), dict):
+        return nodes_cache["payload"]
+    payload = await enumerate_nodes(page, course_url)
+    if nodes_cache is not None:
+        nodes_cache["payload"] = payload
+    return payload
+
+
 async def run_resources_stage(
-    page: Page, course_url: str, config, logger, playback_enabled
+    page: Page,
+    course_url: str,
+    config,
+    logger,
+    playback_enabled,
+    *,
+    nodes_payload: dict | None = None,
+    nodes_cache: dict | None = None,
 ) -> dict:
     """按知识点逐个核对「必学资源」, 把漏掉的视频/文档/PPT 补齐.
 
@@ -117,7 +141,9 @@ async def run_resources_stage(
     API 不可用或存在未完成视频/失败项时无缝回退 Playwright DOM 处理。
     """
     logger.section("必学资源补齐")
-    payload = await enumerate_nodes(page, course_url)
+    payload = await _resolve_nodes_payload(
+        page, course_url, nodes_payload=nodes_payload, nodes_cache=nodes_cache
+    )
     nodes = list(payload.get("nodes") or [])
     logger.event("资源补齐范围", 知识点=len(nodes))
 
@@ -379,7 +405,14 @@ async def run_formal_exam_stage(
 
 
 async def run_exam_stage(
-    page: Page, course_url: str, config, logger, *, run_formal: bool = True
+    page: Page,
+    course_url: str,
+    config,
+    logger,
+    *,
+    run_formal: bool = True,
+    nodes_payload: dict | None = None,
+    nodes_cache: dict | None = None,
 ) -> dict:
     """AI 智慧课: 用接口版 ExamCtx 按知识点刷计分考试，并独立调度综合考试扫描."""
     summary: dict = {}
@@ -390,7 +423,12 @@ async def run_exam_stage(
         if getattr(config, "enableExamApi", True):
             logger.section("接口考试")
             try:
-                payload = await enumerate_nodes(page, course_url)
+                payload = await _resolve_nodes_payload(
+                    page,
+                    course_url,
+                    nodes_payload=nodes_payload,
+                    nodes_cache=nodes_cache,
+                )
                 course_id = str(payload.get("courseId") or "")
                 class_id = str(payload.get("classId") or "")
                 nodes = [
@@ -603,10 +641,20 @@ async def run_task_url(
     )
 
 
-async def run_mastery_stage(page: Page, course_url: str, config, logger) -> dict:
+async def run_mastery_stage(
+    page: Page,
+    course_url: str,
+    config,
+    logger,
+    *,
+    nodes_payload: dict | None = None,
+    nodes_cache: dict | None = None,
+) -> dict:
     """AI 智慧课: 视频刷完后, 把每个知识点的掌握度刷到目标值."""
     logger.section("掌握度提升")
-    payload = await enumerate_nodes(page, course_url)
+    payload = await _resolve_nodes_payload(
+        page, course_url, nodes_payload=nodes_payload, nodes_cache=nodes_cache
+    )
     nodes = payload.get("nodes") or []
     free_count = sum(1 for node in nodes if is_free_exam(node))
     logger.event("知识点枚举", 总数=len(nodes), 免考=free_count)

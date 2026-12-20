@@ -15,9 +15,9 @@ from modules.utils import (
 from modules.window_control import is_window_hidden
 from modules.quiz_dom import TargetClosedError
 from modules.logger import Logger
-from modules.captcha_router import solve_any_captcha
+from modules.captcha.captcha_router import solve_any_captcha
 from modules.fusion_adapter import FusionAdapter
-from modules.slider import IN_COURSE_APPEAR_TIMEOUT_MS
+from modules.captcha.slider import IN_COURSE_APPEAR_TIMEOUT_MS
 from modules.video_state import (
     COURSE_VIDEO_SELECTOR,
     has_valid_duration,
@@ -43,36 +43,40 @@ BLOCKING_OVERLAY_SELECTORS = (
     ".ai-class-exercise-dialog",
     ".question-body",
 )
+_BLOCKING_AND_VERIFICATION_SELECTORS = VERIFICATION_SELECTORS + BLOCKING_OVERLAY_SELECTORS
 PLAY_READY_SELECTOR = ".videoArea, .video-play"
+_DEFAULT_GET_VIDEO_ATTR = get_video_attr
+
+_VISIBLE_ELEMENT_JS = """elements => elements.some(element => {
+    if (element.getClientRects().length === 0) return false;
+    const style = getComputedStyle(element);
+    const opacity = Number.parseFloat(style.opacity || "1");
+    if (style.display === "none" || style.visibility === "hidden" || opacity <= 0.05) {
+        return false;
+    }
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 &&
+        rect.bottom > 0 && rect.right > 0 &&
+        rect.top < innerHeight && rect.left < innerWidth;
+})"""
 
 
 async def has_visible_element(page: Page, selectors: tuple[str, ...]) -> bool:
-    for selector in selectors:
-        try:
-            visible = await page.locator(selector).evaluate_all(
-                """elements => elements.some(element => {
-                    const style = getComputedStyle(element);
-                    const rect = element.getBoundingClientRect();
-                    const opacity = Number.parseFloat(style.opacity || "1");
-                    return style.display !== "none" &&
-                        style.visibility !== "hidden" &&
-                        opacity > 0.05 &&
-                        rect.width > 0 && rect.height > 0 &&
-                        rect.bottom > 0 && rect.right > 0 &&
-                        rect.top < innerHeight && rect.left < innerWidth;
-                })"""
-            )
-            if visible:
-                return True
-        except TargetClosedError:
-            raise
-        except Exception as exc:
-            logger.debug_throttled(
-                "has_visible_element",
-                f"可见元素检测遇到页面切换({', '.join(selectors)}): "
-                f"{logger.summarize_exception(exc)}",
-            )
-    return False
+    cleaned = [s for s in selectors if s]
+    if not cleaned:
+        return False
+    combined = ", ".join(cleaned)
+    try:
+        return bool(await page.locator(combined).evaluate_all(_VISIBLE_ELEMENT_JS))
+    except TargetClosedError:
+        raise
+    except Exception as exc:
+        logger.debug_throttled(
+            "has_visible_element",
+            f"可见元素检测遇到页面切换({combined}): "
+            f"{logger.summarize_exception(exc)}",
+        )
+        return False
 
 
 async def has_visible_verification(page: Page) -> bool:
@@ -80,9 +84,7 @@ async def has_visible_verification(page: Page) -> bool:
 
 
 async def has_blocking_overlay(page: Page) -> bool:
-    return await has_visible_verification(page) or await has_visible_element(
-        page, BLOCKING_OVERLAY_SELECTORS
-    )
+    return await has_visible_element(page, _BLOCKING_AND_VERIFICATION_SELECTORS)
 
 
 async def wait_until_verification_hidden(page: Page) -> None:
@@ -212,8 +214,15 @@ async def video_optimize(
                     f"视频调节跳过: 页面未找到元素 {COURSE_VIDEO_SELECTOR}",
                 )
                 continue
-            volume = await get_video_attr(page, "volume")
-            rate = await get_video_attr(page, "playbackRate")
+            if get_video_attr is _DEFAULT_GET_VIDEO_ATTR and hasattr(page, "locator"):
+                video_attrs = await page.locator(COURSE_VIDEO_SELECTOR).first.evaluate(
+                    "el => ({ volume: el.volume, playbackRate: el.playbackRate })"
+                )
+                volume = video_attrs.get("volume") if isinstance(video_attrs, dict) else None
+                rate = video_attrs.get("playbackRate") if isinstance(video_attrs, dict) else None
+            else:
+                volume = await get_video_attr(page, "volume")
+                rate = await get_video_attr(page, "playbackRate")
             changes = []
             if config.soundOff and volume != 0:
                 await run_on(

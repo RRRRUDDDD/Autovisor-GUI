@@ -184,7 +184,7 @@ def import_zhihuishu_cookies(source, destination="cookies.json") -> int:
 def clear_cookies(filename="cookies.json"):
     if os.path.exists(filename):
         os.remove(filename)
-    from modules.yidun_fp import clear_session_fp
+    from modules.captcha.yidun_fp import clear_session_fp
 
     clear_session_fp()
 
@@ -380,9 +380,28 @@ async def get_filtered_class(
         logger.debug(f"Get to-review class: {len(all_class)}")
         return all_class
 
-    to_learn_class = []
-    for each in all_class:
-        if not await lesson_is_complete(each, catalog):
-            to_learn_class.append(each)
+    if not all_class:
+        logger.debug("Get to-learn class: 0 / 0")
+        return []
+
+    to_learn_class: list[Locator] | None = None
+    try:
+        from modules.lesson_navigation import batch_catalog_status
+
+        statuses = await batch_catalog_status(page, catalog)
+        if len(statuses) == len(all_class):
+            to_learn_class = [
+                each
+                for each, (_, progress) in zip(all_class, statuses, strict=True)
+                if progress < 100
+            ]
+    except Exception:
+        to_learn_class = None
+
+    if to_learn_class is None:
+        to_learn_class = []
+        for each in all_class:
+            if not await lesson_is_complete(each, catalog):
+                to_learn_class.append(each)
     logger.debug(f"Get to-learn class: {len(to_learn_class)} / {len(all_class)}")
     return to_learn_class

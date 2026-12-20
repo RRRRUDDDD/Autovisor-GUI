@@ -166,6 +166,22 @@ class BackendHTTPServer(ThreadingHTTPServer):
             except Exception:
                 pass
 
+    def _close_question_store(self):
+        with self._question_store_lock:
+            store = self._question_store
+            self._question_store = None
+        if store is not None:
+            close_fn = getattr(store, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+
+    def server_close(self):
+        self._close_question_store()
+        super().server_close()
+
     def graceful_shutdown(self, *, stop_http: bool = True):
         """幂等统一关停：标记退出、清理二维码会话、关闭任务管理器与事件循环，并按需停止 HTTP 监听。"""
         with self._shutdown_once_lock:
@@ -182,6 +198,13 @@ class BackendHTTPServer(ThreadingHTTPServer):
             self.close_qr_manager()
             try:
                 self.manager.shutdown()
+            except Exception:
+                pass
+            self._close_question_store()
+            try:
+                from modules.storage.sqlite_db import close_all_databases
+
+                close_all_databases()
             except Exception:
                 pass
             if stop_http:
@@ -275,14 +298,16 @@ class BackendRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"not found: {path}"})
 
     def _get_health(self):
-        snap = self.server.manager.snapshot()
+        mgr = self.server.manager
+        status_fn = getattr(mgr, "status", None)
+        task_status = status_fn() if callable(status_fn) else mgr.snapshot()["status"]
         self._send_json(
             HTTPStatus.OK,
             {
                 "ok": True,
                 "version": self.server.app_version,
                 "pid": os.getpid(),
-                "taskStatus": snap["status"],
+                "taskStatus": task_status,
             },
         )
 
@@ -312,6 +337,8 @@ class BackendRequestHandler(BaseHTTPRequestHandler):
             while not self.server.shutdown_event.is_set():
                 try:
                     item = q.get(timeout=15.0)
+                    if item is None or self.server.shutdown_event.is_set():
+                        break
                     if isinstance(item, tuple) and len(item) == 2:
                         event_name, data = item
                     else:
@@ -319,6 +346,8 @@ class BackendRequestHandler(BaseHTTPRequestHandler):
                     payload = json.dumps(data, ensure_ascii=False)
                     chunk = f"event: {event_name}\ndata: {payload}\n\n".encode()
                 except queue.Empty:
+                    if self.server.shutdown_event.is_set():
+                        break
                     chunk = b": keepalive\n\n"
                 self.wfile.write(chunk)
                 self.wfile.flush()
@@ -544,7 +573,7 @@ class BackendRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
 
     def _post_llm_test(self, body: dict):
-        from modules.llm import test_connection
+        from modules.llm import close_http_session, test_connection
 
         llm_cfg = body.get("llm") if isinstance(body.get("llm"), dict) else body
         proxy = str(body.get("proxy") or "").strip()
@@ -555,9 +584,11 @@ class BackendRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except Exception as exc:
             self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+        finally:
+            close_http_session()
 
     def _post_llm_models(self, body: dict):
-        from modules.llm import fetch_models
+        from modules.llm import close_http_session, fetch_models
 
         llm_cfg = body.get("llm") if isinstance(body.get("llm"), dict) else body
         proxy = str(body.get("proxy") or "").strip()
@@ -568,6 +599,8 @@ class BackendRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except Exception as exc:
             self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+        finally:
+            close_http_session()
 
     def _post_qr_start(self, body: dict):
         proxy = str(body.get("proxy") or "").strip()

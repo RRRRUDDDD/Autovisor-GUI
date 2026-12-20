@@ -116,6 +116,7 @@ class AiExamBase(ABC):
         self.sheet_content: list | None = None
         self._stopped = threading.Event()
         self._heartbeat: threading.Thread | None = None
+        self._heartbeat_session: requests.Session | None = None
         self._heartbeat_lock = threading.Lock()
         self._failed_saves = 0
         clone_fn = getattr(api, "clone_session", None)
@@ -204,6 +205,14 @@ class AiExamBase(ABC):
             if self._heartbeat is not None and self._heartbeat.is_alive():
                 return
             self._stopped.clear()
+            if self._heartbeat_session is None:
+                clone_fn = getattr(self.api, "clone_session", None)
+                api_session = getattr(self.api, "session", None)
+                if callable(clone_fn) and isinstance(api_session, requests.Session):
+                    try:
+                        self._heartbeat_session = clone_fn(total_retries=1)
+                    except Exception:
+                        self._heartbeat_session = None
             self._heartbeat = threading.Thread(
                 target=self._update_used_time,
                 daemon=True,
@@ -220,6 +229,18 @@ class AiExamBase(ABC):
         with self._heartbeat_lock:
             if self._heartbeat is hb and (hb is None or not hb.is_alive()):
                 self._heartbeat = None
+            hb_session = self._heartbeat_session
+            if self._heartbeat is None:
+                self._heartbeat_session = None
+            else:
+                hb_session = None
+        if hb_session is not None:
+            close_fn = getattr(hb_session, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
 
     def open_exam(self, tried: int = 0) -> None:
         data = {
@@ -247,7 +268,11 @@ class AiExamBase(ABC):
         }
         while not self._stopped.is_set() and not self._is_cancelled():
             try:
-                self.api.query(EXAM_USED_TIME, data)
+                hb_session = self._heartbeat_session
+                if hb_session is not None:
+                    self.api.query(EXAM_USED_TIME, data, session=hb_session)
+                else:
+                    self.api.query(EXAM_USED_TIME, data)
             except Exception as exc:
                 logger.debug(f"考试计时心跳失败: {exc}")
             self._stopped.wait(heartbeat_seconds)
@@ -468,16 +493,21 @@ class AiExamBase(ABC):
         ids = normalize(self.answer_bank.get(question_id, version))
         if ids:
             return ids
-        try:
-            row = self.answer_bank.store.get_ai_question(
-                self.course_id, self.exam_test_id, question_id, version
-            )
-        except Exception as exc:
-            logger.debug(f"SQLite 题库查询失败: {exc}")
-            row = None
-        ids = normalize(row)
-        if ids:
-            return ids
+        if (
+            self.exam_test_id is not None
+            and str(getattr(self.answer_bank, "exam_test_id", "") or "")
+            != str(self.exam_test_id)
+        ):
+            try:
+                row = self.answer_bank.store.get_ai_question(
+                    self.course_id, self.exam_test_id, question_id, version
+                )
+            except Exception as exc:
+                logger.debug(f"SQLite 题库查询失败: {exc}")
+                row = None
+            ids = normalize(row)
+            if ids:
+                return ids
         if not self._cross_exam_search or (not is_fill and not valid_ids):
             return None
         text = extract_plain_text(question.get("content", ""))
@@ -737,6 +767,7 @@ class AiHomeworkCtx(AiExamBase):
             logger.info(f"接口考试试卷 {self.exam_paper_id} 已提交, 正在核对成绩并更新题库...")
 
         correct_questions = 0
+        readback_batch: list[tuple[object, int, dict]] = []
         if submit:
             for item in sheets:
                 version = item.get("version", 1)
@@ -769,7 +800,14 @@ class AiHomeworkCtx(AiExamBase):
                 record = self._build_readback_record(content)
                 if not record:
                     continue
-                self.answer_bank.set(item["questionId"], version, record)
+                readback_batch.append((item["questionId"], version, record))
+            if readback_batch:
+                set_batch_fn = getattr(self.answer_bank, "set_batch", None)
+                if callable(set_batch_fn):
+                    set_batch_fn(readback_batch)
+                else:
+                    for qid, ver, rec in readback_batch:
+                        self.answer_bank.set(qid, ver, rec)
         else:
             logger.info("答案已保存, 未自动交卷, 请在浏览器中手动提交.")
         self.answer_bank.save(self.exam_test_id)
