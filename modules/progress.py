@@ -9,7 +9,7 @@ from modules.lesson_navigation import (
     lesson_progress,
     parse_progress_value,
 )
-from modules.logger import Logger
+from modules.logger import Logger, _stdout_is_tty as _logger_stdout_is_tty
 
 logger = Logger()
 
@@ -18,14 +18,7 @@ _nontty_progress_state: dict[str, tuple[float, float]] = {}
 
 
 def _stdout_is_tty() -> bool:
-    if os.environ.get("NO_COLOR", "").strip():
-        return False
-    stream = sys.stdout
-    isatty = getattr(stream, "isatty", None)
-    try:
-        return bool(stream is not None and callable(isatty) and isatty())
-    except Exception:
-        return False
+    return _logger_stdout_is_tty()
 
 
 def reset_nontty_progress_state() -> None:
@@ -38,6 +31,7 @@ def _should_print_nontty(
     *,
     step: float = 5.0,
     interval_sec: float = 60.0,
+    is_percent: bool = True,
 ) -> bool:
     now = time.monotonic()
     prev = _nontty_progress_state.get(key)
@@ -47,7 +41,7 @@ def _should_print_nontty(
     last_percent, last_ts = prev
     if (
         percent < last_percent
-        or (percent >= 100 and last_percent < 100)
+        or (is_percent and percent >= 100 and last_percent < 100)
         or (percent - last_percent >= step)
         or (now - last_ts >= interval_sec)
     ):
@@ -134,7 +128,13 @@ def show_progress(desc, current, total, suffix="", width=30):
     if total <= 0:
         if _stdout_is_tty():
             print(f"\r{desc} 已下载 {current} bytes\t{suffix}".ljust(50), end="", flush=True)
-        elif _should_print_nontty(f"dl:{desc}", float(current), step=1024 * 1024, interval_sec=5.0):
+        elif _should_print_nontty(
+            f"dl:{desc}",
+            float(current),
+            step=1024 * 1024,
+            interval_sec=5.0,
+            is_percent=False,
+        ):
             print(f"{desc} 已下载 {current} bytes\t{suffix}".rstrip(), flush=True)
         return
     percent = int(current / total * 100)

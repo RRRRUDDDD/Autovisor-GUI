@@ -267,15 +267,27 @@ async def _wait_verify_result(
     """
     deadline = time.monotonic() + timeout_ms / 1000
     settle_seconds = max(0.0, settle_ms / 1000)
+    hard_deadline = deadline + settle_seconds
     vanished_at = None
-    while time.monotonic() < deadline:
+    while True:
+        now = time.monotonic()
+        limit = (
+            min(hard_deadline, vanished_at + settle_seconds)
+            if vanished_at is not None
+            else deadline
+        )
+        if now >= limit:
+            if vanished_at is not None and not await _root_error_state(target) and not await _puzzle_visible(target):
+                if now - vanished_at >= settle_seconds:
+                    return True
+            break
         if await _root_error_state(target):
             return False
         if not await _puzzle_visible(target):
             now = time.monotonic()
             if vanished_at is None:
                 vanished_at = now
-            elif now - vanished_at >= settle_seconds:
+            if now - vanished_at >= settle_seconds:
                 return True
         else:
             vanished_at = None
@@ -541,50 +553,68 @@ async def drag_slider_to_target(
     await mouse.move(start_x, start_y)
     await asyncio.sleep(random.uniform(0.10, 0.20))
     await mouse.down()
-    await asyncio.sleep(random.uniform(0.08, 0.16))
+    try:
+        await asyncio.sleep(random.uniform(0.08, 0.16))
 
-    x = start_x
-    for dx, dy, delay in gen_track(distance):
-        x += dx
-        await mouse.move(x, start_y + dy)
-        await asyncio.sleep(delay / 1000)
-    await asyncio.sleep(0.08)
+        x = start_x
+        for dx, dy, delay in gen_track(distance):
+            x += dx
+            await mouse.move(x, start_y + dy)
+            await asyncio.sleep(delay / 1000)
+        await asyncio.sleep(0.08)
 
-    ratio = None
-    moved = x - start_x
-    piece_x1 = await _jigsaw_left(target)
-    if piece_x0 is not None and piece_x1 is not None and moved > 1.0:
-        observed = (piece_x1 - piece_x0) / moved
-        if 0.3 <= observed <= 2.0:
-            ratio = observed
-
-    for _ in range(max_fixups):
+        ratio = None
+        moved = x - start_x
         piece_x = await _jigsaw_left(target)
-        if piece_x is None:
-            break
-        error = float(target_piece_x) - piece_x
-        if abs(error) <= tolerance_px:
-            break
-        step = error / ratio if ratio else error
-        step = max(-60.0, min(60.0, step))
-        x += step
-        await mouse.move(x, start_y + random.uniform(-1.0, 1.0))
-        await asyncio.sleep(random.uniform(0.05, 0.10))
-        piece_after = await _jigsaw_left(target)
-        if piece_after is not None and abs(step) > 0.5:
-            measured = (piece_after - piece_x) / step
-            if 0.3 <= measured <= 2.0:
-                ratio = measured
+        if piece_x0 is not None and piece_x is not None and moved > 1.0:
+            observed = (piece_x - piece_x0) / moved
+            if 0.3 <= observed <= 2.0:
+                ratio = observed
 
-    piece_final = await _jigsaw_left(target)
-    if piece_final is not None:
-        logger.debug(
-            f"滑块落点闭环: 目标x={float(target_piece_x):.1f}px, 松手前x={piece_final:.1f}px, "
-            f"残差={piece_final - float(target_piece_x):+.1f}px, 拖动比例={ratio or 0:.3f}"
-        )
+        for _ in range(max_fixups):
+            if piece_x is None:
+                break
+            error = float(target_piece_x) - piece_x
+            if abs(error) <= tolerance_px:
+                break
+            step = error / ratio if ratio else error
+            step = max(-60.0, min(60.0, step))
+            if abs(step) > 10.0:
+                substeps = min(4, max(2, int(abs(step) // 10) + 1))
+                sub_dx = step / substeps
+                for _sub in range(substeps):
+                    x += sub_dx
+                    await mouse.move(x, start_y + random.uniform(-1.0, 1.0))
+                    await asyncio.sleep(random.uniform(0.02, 0.04))
+            else:
+                x += step
+                await mouse.move(x, start_y + random.uniform(-1.0, 1.0))
+            await asyncio.sleep(random.uniform(0.05, 0.10))
+            piece_after = await _jigsaw_left(target)
+            if piece_after is None:
+                piece_x = None
+                break
+            if abs(piece_after - piece_x) < 0.2:
+                piece_x = piece_after
+                break
+            if abs(step) > 0.5:
+                measured = (piece_after - piece_x) / step
+                if 0.3 <= measured <= 2.0:
+                    ratio = measured
+            piece_x = piece_after
 
-    await asyncio.sleep(random.uniform(0.08, 0.15))
-    await mouse.up()
+        if piece_x is not None:
+            logger.debug(
+                f"滑块落点闭环: 目标x={float(target_piece_x):.1f}px, 松手前x={piece_x:.1f}px, "
+                f"残差={piece_x - float(target_piece_x):+.1f}px, 拖动比例={ratio or 0:.3f}"
+            )
+
+        await asyncio.sleep(random.uniform(0.08, 0.15))
+    finally:
+        try:
+            await mouse.up()
+        except Exception:
+            pass
 
 
 async def move_slider(
@@ -628,6 +658,9 @@ async def solve_yidun(
             if used_dom:
                 probe = (0.0, 2.0, -2.0, 4.0)[min(attempt - 1, 3)]
                 clamped_distance = max(0.0, float(drag_distance) + probe)
+                retry_target_x = (
+                    target_piece_x + probe if target_piece_x is not None else None
+                )
                 logger.debug(
                     f"滑块缺口识别: x={gap_x:.1f}px, DOM换算位移={drag_distance:.1f}px, "
                     f"微调={probe:+.1f}px, 实际位移={clamped_distance:.1f}px, score={score:.3f}"
@@ -637,7 +670,7 @@ async def solve_yidun(
                     target,
                     clamped_distance,
                     bias=0.0,
-                    target_piece_x=target_piece_x,
+                    target_piece_x=retry_target_x,
                 )
             else:
                 # 无法获取完整 DOM 轨道尺寸时保留 piece_offset 扣除后的基线位移再叠加回退偏移。

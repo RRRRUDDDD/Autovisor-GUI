@@ -1,6 +1,7 @@
 from urllib.parse import urlparse
 
 from playwright.async_api import Error as PlaywrightError, Page, TimeoutError
+from modules.quiz_dom import TargetClosedError
 
 
 LOGIN_HOSTS = {"login.zhihuishu.com", "passport.zhihuishu.com"}
@@ -141,7 +142,8 @@ async def accept_login_terms(page: Page) -> bool:
             try:
                 if await label.count() and await label.is_visible():
                     await label.click(timeout=3000)
-                    break
+                    if await checkbox.is_checked():
+                        return True
             except Exception:
                 continue
         return bool(await checkbox.is_checked())
@@ -195,7 +197,12 @@ async def perform_password_login(page: Page, username: str, password: str) -> No
             await page.wait_for_timeout(500)
             try:
                 await submit.click(timeout=LOGIN_CLICK_TIMEOUT_MS)
+            except TargetClosedError:
+                raise
             except PlaywrightError as exc:
+                is_closed_fn = getattr(page, "is_closed", None)
+                if callable(is_closed_fn) and is_closed_fn():
+                    raise
                 detail = await describe_login_form(page)
                 raise TimeoutError(
                     f"点击登录按钮失败({exc}); 当前{detail}"

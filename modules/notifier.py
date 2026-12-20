@@ -56,7 +56,6 @@ class NotificationService(ABC):
         self._owns_session = False
         self._session_lock = threading.Lock()
         self.last_error = ""
-        self._last_result = None
 
     def close(self) -> None:
         with self._session_lock:
@@ -125,7 +124,6 @@ class NotificationService(ABC):
         if self.disabled:
             return True
         self.last_error = ""
-        self._last_result = None
         text = redact(message)
         for _ in range(max(1, attempts)):
             if self._send(text):
@@ -133,9 +131,15 @@ class NotificationService(ABC):
                 return True
         return False
 
-    def _post(self, provider: str, ok: Optional[Callable[[dict], bool]] = None, **kwargs) -> bool:
-        """HTTP 通知服务共用的发送路径：POST 后校验状态码与 JSON 响应。"""
-        self._last_result = None
+    def _post_with_result(
+        self,
+        provider: str,
+        ok: Optional[Callable[[dict], bool]] = None,
+        *,
+        log_success: bool = True,
+        **kwargs,
+    ) -> tuple[bool, Optional[dict]]:
+        """HTTP 通知服务共用的发送路径：POST 后校验状态码与 JSON 响应，返回 (是否成功, 响应对象)。"""
         req_kwargs = dict(kwargs)
         req_kwargs.setdefault("timeout", NOTIFICATION_TIMEOUT)
         if self.proxy and "proxies" not in req_kwargs:
@@ -157,22 +161,27 @@ class NotificationService(ABC):
         except requests.RequestException as exc:
             self.last_error = f"{provider}通知发送失败: {redact(exc)}"
             self._log_error(self.last_error)
-            return False
+            return False, None
         except ValueError as exc:
             self.last_error = f"{provider}返回数据解析失败: {redact(exc)}"
             self._log_error(self.last_error)
-            return False
+            return False, None
         except Exception as exc:
             self.last_error = f"{provider}通知发送失败: {type(exc).__name__}: {redact(exc)}"
             self._log_error(self.last_error)
-            return False
-        self._last_result = result
+            return False, None
         if ok is not None and not ok(result):
             self.last_error = f"{provider}通知发送失败: {redact(result)}"
             self._log_error(self.last_error)
-            return False
-        self._log_info(f"{provider}通知发送成功")
-        return True
+            return False, result
+        if log_success:
+            self._log_info(f"{provider}通知发送成功")
+        return True, result
+
+    def _post(self, provider: str, ok: Optional[Callable[[dict], bool]] = None, **kwargs) -> bool:
+        """HTTP 通知服务共用的发送路径：POST 后校验状态码与 JSON 响应。"""
+        succeeded, _ = self._post_with_result(provider, ok=ok, **kwargs)
+        return succeeded
 
 
 class DefaultNotification(NotificationService):
@@ -242,15 +251,18 @@ class ServerChan(NotificationService):
 class Qmsg(NotificationService):
     """Qmsg酱通知服务。"""
 
-    _URL_RE = re.compile(r"https?://([^/\s,;]+)(?:[^\s,;]*)?", re.IGNORECASE)
+    _URL_RE = re.compile(
+        r"https?://([A-Za-z0-9.-]+(?::\d+)?)(?:[/?#][A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*)?",
+        re.IGNORECASE,
+    )
     _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
     _DOMAIN_RE = re.compile(
-        r"\b([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.(?:com|cn|net|org|io|top|xyz|edu|gov))\b",
+        r"\b([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:com|cn|net|org|io|top|xyz|edu|gov))\b",
         re.IGNORECASE,
     )
     _STAMP_RE = re.compile(r"(?<!\d)(20\d{2})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})(?!\d)")
     _LONG_DIGITS_RE = re.compile(r"\d{5,}")
-    _STATUS_KEY_RE = re.compile(r"^/(?:v3/)?(?:send|jsend)/([^/]+)$")
+    _STATUS_KEY_RE = re.compile(r"^/(?:v3/)?(?:send|jsend|group|jgroup)/([^/]+)$")
     _MAX_CHARS = 1500
     _FALLBACK_MESSAGE = (
         "Autovisor GUI 通知：任务状态更新或异常（原消息包含通道受限字符已省略详情，请登录查看最新日志）。"
@@ -333,44 +345,97 @@ class Qmsg(NotificationService):
                 return None
             if not isinstance(payload, dict):
                 return None
+            if payload.get("success") is False:
+                return -1
             status = payload.get("data")
-            if status in (1, 2, -1):
+            if isinstance(status, bool):
+                continue
+            if isinstance(status, str) and status.strip() in ("1", "2", "-1"):
+                return int(status.strip())
+            if isinstance(status, int) and status in (1, 2, -1):
                 return int(status)
         return 0
 
-    def _post_qmsg(self, msg: str) -> bool:
-        return self._post(
+    def _post_qmsg(self, msg: str, *, log_success: bool = False) -> tuple[bool, Optional[dict]]:
+        return self._post_with_result(
             "Qmsg酱",
             ok=self._is_ok,
+            log_success=log_success,
             params={"msg": msg},
             headers={"Content-Type": "application/json;charset=utf-8"},
         )
 
-    def _send(self, message: str) -> bool:
-        clean = self._sanitize_message(message)
-        if not self._post_qmsg(clean):
+    @staticmethod
+    def _extract_msg_id(result: Optional[dict]) -> Optional[int]:
+        if not isinstance(result, dict):
+            return None
+        msg_id = result.get("data")
+        if isinstance(msg_id, int) and not isinstance(msg_id, bool):
+            return msg_id
+        return None
+
+    def _send_fallback(self) -> bool:
+        ok, fb_result = self._post_qmsg(self._FALLBACK_MESSAGE, log_success=False)
+        if not ok:
             return False
-        result = self._last_result
-        msg_id = result.get("data") if isinstance(result, dict) else None
-        if not isinstance(msg_id, int) or isinstance(msg_id, bool):
-            return True
+        fb_id = self._extract_msg_id(fb_result)
+        if fb_id is not None:
+            fb_status = self._poll_delivery_status(fb_id)
+            if fb_status not in (None, 0, 1):
+                self.last_error = f"Qmsg酱降级通知投递失败(status={fb_status})"
+                self._log_error(self.last_error)
+                return False
+        self._log_info("Qmsg酱通知发送成功")
+        return True
+
+    def _send_once(self, clean: str) -> tuple[bool, bool]:
+        """发送一次清理后的消息，返回 (是否投递成功, 原消息是否因合规被拒绝)。"""
+        ok, result = self._post_qmsg(clean, log_success=False)
+        if not ok:
+            return False, False
+        msg_id = self._extract_msg_id(result)
+        if msg_id is None:
+            self._log_info("Qmsg酱通知发送成功")
+            return True, False
         delivery = self._poll_delivery_status(msg_id)
         if delivery == 2:
             self.last_error = "Qmsg酱消息触发合规拦截(status=2)"
             self._log_error(f"{self.last_error}，将降级发送简要提醒")
             time.sleep(2.2)
-            if not self._post_qmsg(self._FALLBACK_MESSAGE):
-                return False
-            fb_result = self._last_result
-            fb_id = fb_result.get("data") if isinstance(fb_result, dict) else None
-            if isinstance(fb_id, int) and not isinstance(fb_id, bool):
-                return self._poll_delivery_status(fb_id) in (None, 0, 1)
-            return True
+            return self._send_fallback(), True
         if delivery == -1:
             self.last_error = "Qmsg酱异步投递失败(status=-1)"
             self._log_error(self.last_error)
-            return False
-        return True
+            return False, False
+        self._log_info("Qmsg酱通知发送成功")
+        return True, False
+
+    def _send(self, message: str) -> bool:
+        clean = self._sanitize_message(message)
+        ok, _ = self._send_once(clean)
+        return ok
+
+    def send(self, message: str, *, attempts: int = 2) -> bool:
+        """发送 Qmsg 通知；若原消息已被判合规拦截(status=2)，重试时仅重试降级提醒。"""
+        if self.disabled:
+            return True
+        self.last_error = ""
+        text = redact(message)
+        clean = self._sanitize_message(text)
+        clean_rejected = False
+        for _ in range(max(1, attempts)):
+            if clean_rejected:
+                if self._send_fallback():
+                    self.last_error = ""
+                    return True
+                continue
+            ok, rejected = self._send_once(clean)
+            if ok:
+                self.last_error = ""
+                return True
+            if rejected:
+                clean_rejected = True
+        return False
 
 
 class Bark(NotificationService):

@@ -213,7 +213,11 @@ class AuthFlowTimeoutAndDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(_fake_captcha())
         with (
             mock.patch.object(auth_flow, "_get_logger", return_value=fake_log),
-            mock.patch.object(auth_flow, "captcha_visible", new=mock.AsyncMock(return_value=False)),
+            mock.patch.object(
+                auth_flow,
+                "captcha_visible",
+                new=mock.AsyncMock(side_effect=[True, False]),
+            ),
             mock.patch.object(
                 auth_flow, "describe_login_error", new=mock.AsyncMock(return_value="账号或密码错误")
             ),
@@ -222,6 +226,49 @@ class AuthFlowTimeoutAndDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(captcha_done)
         self.assertTrue(any("账号或密码错误" in msg for msg in fake_log.warns))
+
+    async def test_report_login_error_later_does_not_block_when_no_captcha_visible(self):
+        import asyncio
+        from modules import auth_flow
+
+        class _FakeLog:
+            def __init__(self):
+                self.warns = []
+
+            def warn(self, msg, **_kw):
+                self.warns.append(msg)
+
+        class _FakeLoginPage:
+            url = "https://login.zhihuishu.com/?origin=zhs"
+
+            async def wait_for_timeout(self, _ms):
+                return None
+
+        fake_log = _FakeLog()
+        never_done = asyncio.create_task(asyncio.sleep(3600))
+        try:
+            with (
+                mock.patch.object(auth_flow, "_get_logger", return_value=fake_log),
+                mock.patch.object(
+                    auth_flow, "captcha_visible", new=mock.AsyncMock(return_value=False)
+                ),
+                mock.patch.object(
+                    auth_flow,
+                    "describe_login_error",
+                    new=mock.AsyncMock(return_value="账号或密码错误"),
+                ),
+            ):
+                await asyncio.wait_for(
+                    auth_flow.report_login_error_later(
+                        _FakeLoginPage(), captcha_task=never_done
+                    ),
+                    timeout=1.0,
+                )
+            self.assertFalse(never_done.done())
+            self.assertTrue(any("账号或密码错误" in msg for msg in fake_log.warns))
+        finally:
+            never_done.cancel()
+            await asyncio.gather(never_done, return_exceptions=True)
 
     async def test_auto_login_raises_timeout_with_diagnostics_and_screenshot(self):
         import os

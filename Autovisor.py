@@ -131,6 +131,15 @@ COOKIE_PATH = get_runtime_path("data", "cookies.json")
 _retained_browser: tuple[PlaywrightKeeper, BrowserSession] | None = None
 
 
+def _stdin_is_tty() -> bool:
+    stream = sys.stdin
+    isatty = getattr(stream, "isatty", None)
+    try:
+        return bool(stream is not None and callable(isatty) and isatty())
+    except Exception:
+        return False
+
+
 async def close_retained_browser(timeout: float = 5.0) -> None:
     """关闭任务完成后保留的浏览器与 Playwright 驱动（带超时保护，避免退出卡死）。"""
     global _retained_browser
@@ -857,7 +866,7 @@ def cli() -> int:
         if (
             config.login_timeout_seconds is None
             and not os.environ.get("AUTOVISOR_LOGIN_TIMEOUT", "").strip()
-            and not (sys.stdin is not None and sys.stdin.isatty())
+            and not _stdin_is_tty()
         ):
             config.login_timeout_seconds = 120.0
         notifier = Notifier.from_config(config, logger=logger)
@@ -953,7 +962,7 @@ def cli() -> int:
             logger.error(f"依赖文件缺失: {exc.filename},请重新安装程序!")
         elif isinstance(exc, UnicodeDecodeError):
             logger.error("配置文件编码错误,保存时请选择UTF-8或GBK编码!")
-        elif isinstance(exc, TimeoutError):
+        elif isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
             logger.error(f"登录或运行超时: {exc}")
         else:
             logger.error("系统出错,请检查后重新启动!")
@@ -966,7 +975,7 @@ def cli() -> int:
             if callable(close_fn):
                 close_fn()
         logger.save()
-        if getattr(sys, "frozen", False) and sys.stdin.isatty():
+        if getattr(sys, "frozen", False) and _stdin_is_tty():
             try:
                 input("程序已结束,按Enter退出...")
             except EOFError:

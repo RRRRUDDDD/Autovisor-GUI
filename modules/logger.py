@@ -14,21 +14,27 @@ from modules.redaction import redact_sensitive, redact_value
 # 用于在记录日志来源时跳过日志系统自身的栈帧
 _LOGGER_FILE = os.path.basename(__file__)
 _LOG_FILE_PATTERN = re.compile(r"^Log(\d+)\.txt(?:\.gz)?$", re.IGNORECASE)
+_TIMEOUT_SHOT_PATTERN = re.compile(r"^login_timeout_\d{8}_\d{6}\.png$", re.IGNORECASE)
 _MB = 1024 * 1024
 _DAY = 86400
 _FLUSH_LEVELS = frozenset({"WARN", "ERROR", "EVENT"})
 
 
-def _stdout_supports_ansi() -> bool:
-    """仅在标准输出为交互终端且未设置 NO_COLOR 时启用 ANSI 颜色与 \r 覆盖。"""
-    if os.environ.get("NO_COLOR", "").strip():
-        return False
+def _stdout_is_tty() -> bool:
+    """判断标准输出是否为交互式终端。"""
     stream = sys.stdout
     isatty = getattr(stream, "isatty", None)
     try:
         return bool(stream is not None and callable(isatty) and isatty())
     except Exception:
         return False
+
+
+def _stdout_supports_ansi() -> bool:
+    """仅在标准输出为交互终端且未设置 NO_COLOR 时启用 ANSI 颜色与 \r 覆盖。"""
+    if os.environ.get("NO_COLOR", "").strip():
+        return False
+    return _stdout_is_tty()
 
 
 def _format_console_line(level: str, color_code: str, safe: str, shift: bool) -> str:
@@ -225,8 +231,22 @@ class Logger:
             self.write_log(f"日志压缩失败(文件可能被占用): {path}: {exc}\n", level="WARN")
             return False
 
+    def _timeout_screenshots(self) -> list[str]:
+        try:
+            names = os.listdir(self.log_dir)
+        except OSError:
+            return []
+        paths = []
+        for name in names:
+            if not _TIMEOUT_SHOT_PATTERN.match(name):
+                continue
+            path = os.path.join(self.log_dir, name)
+            if os.path.isfile(path):
+                paths.append(path)
+        return paths
+
     def _maintain_logs(self, now: float | None = None) -> None:
-        """启动或加载配置时维护: 先清理超期日志, 再压缩旧日志."""
+        """启动或加载配置时维护: 先清理超期日志与超时诊断截图, 再压缩旧日志."""
         with self._write_lock:
             now = time.time() if now is None else now
             compress_days = max(0.0, float(getattr(self, "LOG_COMPRESS_AFTER_DAYS", 0.0)))
@@ -238,6 +258,9 @@ class Logger:
                         continue
                     if (now - self._mtime(path)) / _DAY >= retention_days:
                         self._remove_quietly(path)
+                for shot in self._timeout_screenshots():
+                    if (now - self._mtime(shot)) / _DAY >= retention_days:
+                        self._remove_quietly(shot)
 
             if compress_days > 0:
                 for _, path in self._log_entries():

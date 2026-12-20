@@ -1,6 +1,7 @@
 # encoding=utf-8
 import configparser
 import json
+import math
 import os
 import re
 import sys
@@ -323,8 +324,8 @@ class Config:
             self.qr_save_dir = str(args.qr_save_dir).strip()
         if getattr(args, "login_timeout", None) is not None:
             login_timeout = float(args.login_timeout)
-            if login_timeout < 0:
-                raise ConfigError("命令行参数 --login-timeout 不能为负数")
+            if not math.isfinite(login_timeout) or login_timeout < 0:
+                raise ConfigError("命令行参数 --login-timeout 必须为有限的非负数")
             self.login_timeout_seconds = login_timeout
 
     @property
