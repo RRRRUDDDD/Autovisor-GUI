@@ -146,7 +146,11 @@ export function defaultLlmConfig() {
 
 export function defaultConfig() {
   return {
+    loginMode: 'phone',
     username: '',
+    schoolId: '',
+    schoolName: '',
+    studentId: '',
     password: '',
     qrLogin: false,
     qrTerminal: false,
@@ -388,8 +392,24 @@ export function normalizeConfig(raw) {
     ),
   };
 
+  const rawLoginMode = String(raw.loginMode ?? raw.login_mode ?? '').trim().toLowerCase();
+  const normalizedUsername = String(raw.username ?? '');
+  const normalizedSchoolId = String(raw.schoolId ?? raw.school_id ?? '').trim();
+  const normalizedSchoolName = String(raw.schoolName ?? raw.school_name ?? '').trim();
+  const normalizedStudentId = String(raw.studentId ?? raw.student_id ?? '').trim();
+  const loginMode =
+    rawLoginMode === 'student' || rawLoginMode === 'phone'
+      ? rawLoginMode
+      : normalizedStudentId && normalizedSchoolName && !normalizedUsername.trim()
+        ? 'student'
+        : 'phone';
+
   return {
-    username: String(raw.username ?? ''),
+    loginMode,
+    username: normalizedUsername,
+    schoolId: normalizedSchoolId,
+    schoolName: normalizedSchoolName,
+    studentId: normalizedStudentId,
     password: String(raw.password ?? ''),
     qrLogin: Boolean(raw.qrLogin),
     qrTerminal: Boolean(raw.qrTerminal),

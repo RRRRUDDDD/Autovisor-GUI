@@ -22,6 +22,10 @@ pub struct CourseItem {
     pub auto_detected: bool,
 }
 
+fn default_login_mode() -> String {
+    "phone".to_string()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -61,7 +65,15 @@ fn default_log_compress_after_days() -> i64 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutovisorConfig {
+    #[serde(default = "default_login_mode")]
+    pub login_mode: String,
     pub username: String,
+    #[serde(default)]
+    pub school_id: String,
+    #[serde(default)]
+    pub school_name: String,
+    #[serde(default)]
+    pub student_id: String,
     pub password: String,
     #[serde(default)]
     pub qr_login: bool,
@@ -165,7 +177,11 @@ impl Default for AutovisorConfig {
         mirrors.insert("Official".to_string(), "https://pypi.org".to_string());
 
         Self {
+            login_mode: default_login_mode(),
             username: String::new(),
+            school_id: String::new(),
+            school_name: String::new(),
+            student_id: String::new(),
             password: String::new(),
             qr_login: false,
             qr_terminal: false,
@@ -222,6 +238,13 @@ pub(crate) fn parse_bool(raw: &str, default: bool) -> bool {
         "true" | "1" | "yes" => true,
         "false" | "0" | "no" => false,
         _ => default,
+    }
+}
+
+pub(crate) fn normalize_login_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "student" => "student".to_string(),
+        _ => "phone".to_string(),
     }
 }
 

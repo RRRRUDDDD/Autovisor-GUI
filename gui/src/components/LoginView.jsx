@@ -44,7 +44,8 @@ const LoginView = ({
   onClearSavedLogin,
 }) => {
   const savedLogin = runtime?.savedLogin || null;
-  const savedMode = savedLogin?.loginMode || runtime?.session?.loginMode || '';
+  const savedMode =
+    savedLogin?.loginMode || runtime?.session?.loginMode || config?.loginMode || '';
   const initialMode =
     savedMode === 'student'
       ? 'student'
@@ -66,12 +67,22 @@ const LoginView = ({
         savedLogin?.hasSavedStudentPassword)
   );
   const fallbackConfigPhone = Boolean(
-    !savedLogin && config?.username && config?.password
+    !savedLogin && config?.loginMode !== 'student' && config?.username && config?.password
+  );
+  const fallbackConfigStudent = Boolean(
+    !savedLogin &&
+      config?.loginMode === 'student' &&
+      (config?.schoolName || config?.studentId) &&
+      config?.password
   );
 
   const [mode, setMode] = useState(initialMode);
   const [username, setUsername] = useState(() =>
-    hasSavedPhone ? savedLogin.phoneUsername || '' : config?.username || ''
+    hasSavedPhone
+      ? savedLogin.phoneUsername || ''
+      : config?.loginMode !== 'student'
+        ? config?.username || ''
+        : ''
   );
   const [phonePassword, setPhonePassword] = useState(() =>
     hasSavedPhone
@@ -83,11 +94,16 @@ const LoginView = ({
   const [schoolQuery, setSchoolQuery] = useState(() =>
     hasSavedStudent
       ? savedLogin.schoolName || ''
-      : runtime?.session?.schoolName || ''
+      : fallbackConfigStudent
+        ? config?.schoolName || ''
+        : runtime?.session?.schoolName || ''
   );
   const [selectedSchool, setSelectedSchool] = useState(() => {
     if (hasSavedStudent && savedLogin.schoolName) {
       return { schoolId: savedLogin.schoolId || '', name: savedLogin.schoolName };
+    }
+    if (fallbackConfigStudent && config?.schoolName) {
+      return { schoolId: config?.schoolId || '', name: config.schoolName };
     }
     if (runtime?.session?.schoolName) {
       return { schoolId: runtime.session.schoolId || '', name: runtime.session.schoolName };
@@ -97,19 +113,25 @@ const LoginView = ({
   const [studentId, setStudentId] = useState(() =>
     hasSavedStudent
       ? savedLogin.studentId || ''
-      : runtime?.session?.loginMode === 'student'
-        ? runtime?.session?.account || ''
-        : ''
+      : fallbackConfigStudent
+        ? config?.studentId || ''
+        : runtime?.session?.loginMode === 'student'
+          ? runtime?.session?.account || ''
+          : ''
   );
   const [studentPassword, setStudentPassword] = useState(() =>
-    hasSavedStudent ? savedLogin.studentPassword || '' : ''
+    hasSavedStudent
+      ? savedLogin.studentPassword || ''
+      : fallbackConfigStudent
+        ? config?.password || ''
+        : ''
   );
   const [showPassword, setShowPassword] = useState(false);
   const [rememberCredentials, setRememberCredentials] = useState(
     () => hasSavedPhone || fallbackConfigPhone
   );
   const [rememberStudentCredentials, setRememberStudentCredentials] = useState(
-    () => hasSavedStudent
+    () => hasSavedStudent || fallbackConfigStudent
   );
   const [hasEncryptedPhonePassword, setHasEncryptedPhonePassword] = useState(() =>
     Boolean(savedLogin?.rememberPhone && savedLogin?.hasSavedPhonePassword && !savedLogin?.phonePassword)
@@ -666,9 +688,9 @@ const LoginView = ({
             <span className="inline-flex items-center gap-1.5">
               <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
               {mode === 'phone' && rememberCredentials
-                ? '凭证保存在本机 data/cookies.json；已勾选记住登录信息，登录成功后自动保存'
+                ? '凭证保存在本机 data/cookies.json；已勾选记住登录信息，登录成功后自动保存并支持掉线重登'
                 : mode === 'student' && rememberStudentCredentials
-                  ? '凭证保存在本机 data/cookies.json；已勾选记住学校与学号密码，下次打开自动填充'
+                  ? '凭证保存在本机 data/cookies.json；已勾选记住学校与学号密码，登录成功后自动保存并支持掉线重登'
                   : '密码默认不落盘；仅在勾选记住登录信息后保存在本机'}
             </span>
             {!loading && !importingCookies && (

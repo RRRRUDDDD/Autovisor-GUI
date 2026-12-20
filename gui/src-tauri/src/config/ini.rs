@@ -1,5 +1,6 @@
 use super::model::{
-    is_https_url, normalize_driver, normalize_notification_provider, parse_bool, AutovisorConfig,
+    is_https_url, normalize_driver, normalize_login_mode, normalize_notification_provider,
+    parse_bool, AutovisorConfig,
 };
 
 fn sanitize_ini_value(raw: &str, should_trim: bool) -> String {
@@ -34,6 +35,7 @@ pub fn parse_ini_str(content: &str) -> (AutovisorConfig, Vec<String>) {
     let mut cfg = AutovisorConfig::default();
     let mut urls = Vec::new();
     let mut section = String::new();
+    let mut has_login_mode = false;
     let mut has_notification_provider = false;
 
     for raw_line in content.trim_start_matches('\u{feff}').lines() {
@@ -54,7 +56,14 @@ pub fn parse_ini_str(content: &str) -> (AutovisorConfig, Vec<String>) {
 
         match section.as_str() {
             "user-account" => match key.as_str() {
+                "loginmode" | "login_mode" => {
+                    has_login_mode = true;
+                    cfg.login_mode = normalize_login_mode(&val);
+                }
                 "username" => cfg.username = val,
+                "schoolid" | "school_id" => cfg.school_id = val,
+                "schoolname" | "school_name" => cfg.school_name = val,
+                "studentid" | "student_id" => cfg.student_id = val,
                 "password" => {
                     // 保留密码可能包含的前导/尾随空格，仅剥离等号后单个标准分隔空格
                     let preserved = raw_v.strip_prefix(' ').unwrap_or(raw_v);
@@ -206,6 +215,10 @@ pub fn parse_ini_str(content: &str) -> (AutovisorConfig, Vec<String>) {
         }
     }
 
+    if !has_login_mode && !cfg.student_id.is_empty() && !cfg.school_name.is_empty() && cfg.username.is_empty() {
+        cfg.login_mode = "student".to_string();
+    }
+
     (cfg, urls)
 }
 
@@ -213,8 +226,14 @@ pub fn render_ini_str(cfg: &AutovisorConfig) -> String {
     let cdp_clean = sanitize_ini_value(&cfg.cdp_url, true);
     let mut lines = vec![
         "[user-account]".to_string(),
+        ";登录方式: phone(手机号/账号登录) 或 student(学号登录)".to_string(),
+        format!("loginMode = {}", normalize_login_mode(&cfg.login_mode)),
         ";配置账号密码，留空则打开网页后需手动登录".to_string(),
         format!("username = {}", sanitize_ini_value(&cfg.username, true)),
+        ";学号登录时填写学校名称与大学学号(schoolId 可选)".to_string(),
+        format!("schoolId = {}", sanitize_ini_value(&cfg.school_id, true)),
+        format!("schoolName = {}", sanitize_ini_value(&cfg.school_name, true)),
+        format!("studentId = {}", sanitize_ini_value(&cfg.student_id, true)),
         format!("password = {}", sanitize_ini_value(&cfg.password, false)),
         ";可选: 启用终端二维码登录(默认:False)".to_string(),
         format!("qrLogin = {}", format_bool(cfg.qr_login)),
@@ -414,5 +433,34 @@ mod tests {
 
         let (neg, _) = parse_ini_str("[script-option]\nautoHideOnBlurSeconds = -30\n");
         assert_eq!(neg.auto_hide_on_blur_seconds, 0);
+    }
+
+    #[test]
+    fn roundtrip_and_inference_for_student_login_fields() {
+        let cfg = AutovisorConfig {
+            login_mode: "student".to_string(),
+            school_id: "1001".to_string(),
+            school_name: "清华大学".to_string(),
+            student_id: "20240001".to_string(),
+            password: " secret ".to_string(),
+            ..Default::default()
+        };
+        let rendered = render_ini_str(&cfg);
+        assert!(rendered.contains("loginMode = student"));
+        assert!(rendered.contains("schoolId = 1001"));
+        assert!(rendered.contains("schoolName = 清华大学"));
+        assert!(rendered.contains("studentId = 20240001"));
+
+        let (parsed, _) = parse_ini_str(&rendered);
+        assert_eq!(parsed.login_mode, "student");
+        assert_eq!(parsed.school_id, "1001");
+        assert_eq!(parsed.school_name, "清华大学");
+        assert_eq!(parsed.student_id, "20240001");
+        assert_eq!(parsed.password, " secret ");
+
+        let (inferred, _) = parse_ini_str(
+            "[user-account]\nschoolName = 清华大学\nstudentId = 20240001\npassword = pw\n",
+        );
+        assert_eq!(inferred.login_mode, "student");
     }
 }

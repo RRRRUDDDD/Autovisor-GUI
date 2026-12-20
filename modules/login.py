@@ -1,6 +1,9 @@
+from dataclasses import dataclass
+from functools import lru_cache
 from urllib.parse import urlparse
 
 from playwright.async_api import Error as PlaywrightError, Page, TimeoutError
+from modules.paths import get_resource_path
 from modules.quiz_dom import TargetClosedError
 
 
@@ -18,6 +21,11 @@ LOGIN_PASSWORD_SELECTOR = (
     "input[autocomplete='current-password']"
 )
 LOGIN_SUBMIT_SELECTOR = ".btn-block__grandient_login, .wall-sub-btn, button[type='submit']"
+# 登录页就绪标记: 新版 Element Plus 登录页与旧版 passport 登录页的顶层容器/输入框
+LOGIN_READY_SELECTOR = (
+    ".login-tabs, #qStudentID, #qSignin, "
+    "input[name='username'], input[name='mobile'], input[name='unid'], #lUsername, #clCode"
+)
 # 登录失败提示: 兼容新版 Element Plus 提示与旧版表单字段/弹层提示
 LOGIN_ERROR_SELECTORS = (
     ".el-message__content",
@@ -58,6 +66,74 @@ _LOGIN_FORM_PROBE_JS = """() => {
         });
     return {inputs: inputs, buttons: buttons, url: location.href};
 }"""
+
+
+@dataclass(frozen=True)
+class LoginCredentials:
+    mode: str = "phone"  # "phone" | "student"
+    username: str = ""
+    password: str = ""
+    school_id: str = ""
+    school_name: str = ""
+    student_id: str = ""
+
+    @property
+    def is_complete(self) -> bool:
+        if self.mode == "student":
+            return bool(self.school_name and self.student_id and self.password)
+        return bool(self.username and self.password)
+
+    @property
+    def label(self) -> str:
+        return "学号密码" if self.mode == "student" else "账号密码"
+
+
+def resolve_login_credentials(config) -> LoginCredentials:
+    """从配置对象解析当前生效的自动登录方式与凭据（兼容旧版仅含 username/password 的配置）。"""
+    if config is None:
+        return LoginCredentials()
+    username = str(getattr(config, "username", "") or "").strip()
+    password = str(getattr(config, "password", "") or "")
+    school_id = str(getattr(config, "school_id", "") or "").strip()
+    school_name = str(getattr(config, "school_name", "") or "").strip()
+    student_id = str(getattr(config, "student_id", "") or "").strip()
+    raw_mode = str(getattr(config, "login_mode", "") or "").strip().lower()
+    if raw_mode in ("phone", "student"):
+        mode = raw_mode
+    elif student_id and school_name and not username:
+        mode = "student"
+    else:
+        mode = "phone"
+    return LoginCredentials(
+        mode=mode,
+        username=username,
+        password=password,
+        school_id=school_id,
+        school_name=school_name,
+        student_id=student_id,
+    )
+
+
+def has_auto_login_credentials(config) -> bool:
+    """判断配置中是否已完整提供当前登录方式所需的自动登录凭据。"""
+    return resolve_login_credentials(config).is_complete
+
+
+@lru_cache(maxsize=1)
+def _load_login_autofill_script() -> str:
+    """读取与桌面端共用的登录页自动填充脚本，保证学号/账号登录行为一致。"""
+    path = get_resource_path("resources", "scripts", "zhs_login_autofill.js")
+    with open(path, encoding="utf-8") as file:
+        return file.read().strip()
+
+
+def _is_navigation_race_error(exc: Exception) -> bool:
+    msg = str(exc)
+    return (
+        "Execution context was destroyed" in msg
+        or "most likely because of a navigation" in msg
+        or "Element is not attached" in msg
+    )
 
 
 def is_login_page(url: str) -> bool:
@@ -210,16 +286,80 @@ async def perform_password_login(page: Page, username: str, password: str) -> No
             return
         except PlaywrightError as exc:
             # 页面在填写期间从 passport.zhihuishu.com 跳转到 login.zhihuishu.com 时自动重试一次
-            msg = str(exc)
-            is_nav_race = (
-                "Execution context was destroyed" in msg
-                or "most likely because of a navigation" in msg
-                or "Element is not attached" in msg
-            )
-            if attempt == 0 and is_nav_race:
+            if attempt == 0 and _is_navigation_race_error(exc):
                 await page.wait_for_timeout(800)
                 continue
             raise
+
+
+async def perform_student_login(
+    page: Page,
+    school_name: str,
+    student_id: str,
+    password: str,
+    school_id: str = "",
+) -> None:
+    """在登录页切换到学号登录并填写学校、学号、密码提交（复用桌面端 zhs_login_autofill.js）。"""
+    script = _load_login_autofill_script()
+    payload = {
+        "mode": "student",
+        "username": "",
+        "schoolId": str(school_id or "").strip(),
+        "schoolName": str(school_name or "").strip(),
+        "studentId": str(student_id or "").strip(),
+        "password": str(password or ""),
+    }
+    for attempt in range(2):
+        await wait_for_login_page_settled(page)
+        if not is_login_page(page.url):
+            return
+        try:
+            await _wait_login_field(page, LOGIN_READY_SELECTOR, "学号登录控件")
+            result = await page.evaluate(f"({script})", payload)
+            if not is_login_page(page.url):
+                return
+            if not isinstance(result, dict):
+                detail = await describe_login_form(page)
+                raise TimeoutError(f"学号登录脚本返回异常结果({result!r}); 当前{detail}")
+            if result.get("schoolPicked") is False:
+                detail = await describe_login_form(page)
+                raise TimeoutError(
+                    f"未能自动选中学校({payload['schoolName']}); 当前{detail}"
+                )
+            if not result.get("ok") or result.get("submitted") is False:
+                detail = await describe_login_form(page)
+                raise TimeoutError(f"自动填写学号登录表单未完成; 当前{detail}")
+            return
+        except TargetClosedError:
+            raise
+        except PlaywrightError as exc:
+            if attempt == 0 and _is_navigation_race_error(exc):
+                await page.wait_for_timeout(800)
+                continue
+            is_closed_fn = getattr(page, "is_closed", None)
+            if callable(is_closed_fn) and is_closed_fn():
+                raise
+            detail = await describe_login_form(page)
+            raise TimeoutError(f"执行学号登录失败({exc}); 当前{detail}") from exc
+
+
+async def perform_login(page: Page, config_or_creds) -> None:
+    """按配置中的登录方式统一执行账号密码或学号登录。"""
+    creds = (
+        config_or_creds
+        if isinstance(config_or_creds, LoginCredentials)
+        else resolve_login_credentials(config_or_creds)
+    )
+    if creds.mode == "student":
+        await perform_student_login(
+            page,
+            creds.school_name,
+            creds.student_id,
+            creds.password,
+            creds.school_id,
+        )
+    else:
+        await perform_password_login(page, creds.username, creds.password)
 
 
 async def describe_login_error(page: Page) -> str | None:

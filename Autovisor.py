@@ -68,7 +68,7 @@ from modules.hike_navigation import (
 )
 from modules.exam_ctx import AiFormalExamCtx, ExamApi, ExamRunner  # noqa: F401
 from modules.logger import Logger
-from modules.login import is_login_page
+from modules.login import has_auto_login_credentials, is_login_page
 from modules.notifier import Notifier
 from modules.popups import dismiss_popups
 from modules.quiz_dom import TargetClosedError
@@ -331,7 +331,11 @@ async def _main_impl(
             login_by_cookie = await ensure_login(context, page, cookies, config, modules, ctx=ctx)
             logged_in = True
 
-            logger.context(登录方式="Cookie" if login_by_cookie else "账号")
+            logger.context(
+                登录方式="Cookie"
+                if login_by_cookie
+                else ("学号" if getattr(config, "login_mode", "phone") == "student" else "账号")
+            )
             if should_hide_window(config):
                 await hide_window(page)
             elif getattr(config, "enableHideWindow", False) and getattr(
@@ -417,9 +421,9 @@ async def _main_impl(
                         shift=True,
                     )
                     logger.event("登录失效", 地址=page.url)
-                    if not config.username or not config.password:
+                    if not has_auto_login_credentials(config):
                         await notifier.notify_verify(
-                            f"登录状态已失效且未配置账号密码，需要手动重新登录。\n课程：{course_url}"
+                            f"登录状态已失效且未配置自动重登凭据，需要手动重新登录。\n课程：{course_url}"
                         )
                     was_hidden = should_hide_window(config) or is_window_hidden(page)
                     if was_hidden:

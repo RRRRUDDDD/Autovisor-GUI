@@ -344,5 +344,149 @@ class LoginTimeoutConfigTests(unittest.TestCase):
             cfg.apply_cli_overrides(SimpleNamespace(login_timeout=-1))
 
 
+class StudentLoginUnifiedFlowTests(unittest.IsolatedAsyncioTestCase):
+    def test_resolve_login_credentials_and_config_parsing(self):
+        import os
+        import tempfile
+        from types import SimpleNamespace
+        from modules.configs import CONFIG_TEMPLATE, Config
+        from modules.login import has_auto_login_credentials, resolve_login_credentials
+
+        student_cfg = SimpleNamespace(
+            login_mode="student",
+            username="13800138000",
+            school_id="1001",
+            school_name="清华大学",
+            student_id="20240001",
+            password="secret",
+        )
+        creds = resolve_login_credentials(student_cfg)
+        self.assertEqual(creds.mode, "student")
+        self.assertEqual(creds.school_name, "清华大学")
+        self.assertEqual(creds.student_id, "20240001")
+        self.assertTrue(creds.is_complete)
+        self.assertTrue(has_auto_login_credentials(student_cfg))
+
+        # 省略 login_mode 且仅有学号与学校时自动推断为 student
+        inferred = resolve_login_credentials(
+            SimpleNamespace(
+                username="",
+                school_name="清华大学",
+                student_id="20240001",
+                password="secret",
+            )
+        )
+        self.assertEqual(inferred.mode, "student")
+        self.assertTrue(inferred.is_complete)
+
+        # config.ini 读写学号字段
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.ini")
+            mirrors_path = os.path.join(tmp, "mirrors.json")
+            with open(mirrors_path, "w", encoding="utf-8") as f:
+                f.write('{"Official": "https://pypi.org"}\n')
+            content = (
+                CONFIG_TEMPLATE.replace("loginMode = phone", "loginMode = student")
+                .replace("schoolId =", "schoolId = 1001")
+                .replace("schoolName =", "schoolName = 清华大学")
+                .replace("studentId =", "studentId = 20240001")
+                .replace("password =", "password = mypass")
+            )
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                f.write(content)
+            parsed = Config(cfg_path, mirrors_path=mirrors_path)
+            self.assertEqual(parsed.login_mode, "student")
+            self.assertEqual(parsed.school_id, "1001")
+            self.assertEqual(parsed.school_name, "清华大学")
+            self.assertEqual(parsed.student_id, "20240001")
+            self.assertEqual(parsed.password, "mypass")
+
+    async def test_perform_student_login_uses_shared_autofill_script(self):
+        from modules.login import perform_student_login
+
+        captured = {}
+
+        class _StudentFakePage:
+            url = "https://login.zhihuishu.com/?origin=zhs"
+
+            async def wait_for_selector(self, selector, state=None, timeout=None):
+                captured["selector"] = selector
+                return object()
+
+            async def evaluate(self, script, payload=None):
+                captured["script"] = script
+                captured["payload"] = payload
+                return {
+                    "ok": True,
+                    "page": "new",
+                    "mode": "student",
+                    "schoolPicked": True,
+                    "submitted": True,
+                }
+
+            async def wait_for_timeout(self, _ms):
+                return None
+
+        await perform_student_login(
+            _StudentFakePage(), "清华大学", "20240001", "secret", school_id="1001"
+        )
+        self.assertIn("cfg.mode === 'student'", captured["script"])
+        self.assertEqual(
+            captured["payload"],
+            {
+                "mode": "student",
+                "username": "",
+                "schoolId": "1001",
+                "schoolName": "清华大学",
+                "studentId": "20240001",
+                "password": "secret",
+            },
+        )
+
+    async def test_auto_login_dispatches_student_mode_without_falling_back_to_phone(self):
+        from types import SimpleNamespace
+        from modules import auth_flow
+
+        class _FakeLog:
+            def info(self, *_a, **_kw):
+                pass
+
+            def warn(self, *_a, **_kw):
+                pass
+
+            def event(self, *_a, **_kw):
+                pass
+
+        class _FakePage:
+            url = "https://login.zhihuishu.com/?origin=zhs"
+
+        cfg = SimpleNamespace(
+            login_url="https://passport.zhihuishu.com/login",
+            login_mode="student",
+            username="13800138000",
+            school_id="1001",
+            school_name="清华大学",
+            student_id="20240001",
+            password="secret",
+            enableAutoCaptcha=False,
+            login_timeout_seconds=None,
+        )
+        student_mock = mock.AsyncMock()
+        phone_mock = mock.AsyncMock()
+        with (
+            mock.patch.object(auth_flow, "_get_logger", return_value=_FakeLog()),
+            mock.patch.object(auth_flow, "perform_student_login", new=student_mock),
+            mock.patch.object(auth_flow, "perform_password_login", new=phone_mock),
+            mock.patch.object(auth_flow, "wait_for_login_complete", new=mock.AsyncMock()),
+            mock.patch.object(auth_flow, "persist_login_cookies", new=mock.AsyncMock()),
+        ):
+            await auth_flow.auto_login(object(), _FakePage(), cfg)
+
+        student_mock.assert_awaited_once_with(
+            mock.ANY, "清华大学", "20240001", "secret", "1001"
+        )
+        phone_mock.assert_not_awaited()
+
+
 if __name__ == "__main__":
     unittest.main()

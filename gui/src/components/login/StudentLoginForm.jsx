@@ -201,7 +201,7 @@ export default function StudentLoginForm({
             onChange={(e) => onChangeRemember(e.target.checked)}
             className="h-4 w-4 rounded accent-primary"
           />
-          <span>记住学校、学号和密码（下次打开自动填充）</span>
+          <span>记住学校、学号和密码（下次自动填充，掉线时自动重登）</span>
         </label>
         {hasSavedStudent && (
           <button

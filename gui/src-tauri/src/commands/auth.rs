@@ -1,4 +1,4 @@
-use crate::config::load_config_from_dir;
+use crate::config::{load_config_from_dir, save_config_to_dir};
 use crate::credentials::{self, PHONE_PASSWORD_KEY, STUDENT_PASSWORD_KEY};
 use crate::error::AppError;
 use crate::runtime::{self, update_prefs, RuntimeInfo};
@@ -137,6 +137,56 @@ pub fn clear_saved_login(
         }
     })
     .map_err(AppError::Config)?;
+    if base_dir.join("config.ini").is_file() {
+        if let Ok(mut cfg) = load_config_from_dir(&base_dir) {
+            let mut changed = false;
+            match trimmed_mode {
+                Some("phone") => {
+                    if !cfg.username.is_empty() {
+                        cfg.username.clear();
+                        changed = true;
+                    }
+                    if cfg.login_mode != "student" && !cfg.password.is_empty() {
+                        cfg.password.clear();
+                        changed = true;
+                    }
+                }
+                Some("student") => {
+                    if !cfg.school_id.is_empty()
+                        || !cfg.school_name.is_empty()
+                        || !cfg.student_id.is_empty()
+                    {
+                        cfg.school_id.clear();
+                        cfg.school_name.clear();
+                        cfg.student_id.clear();
+                        changed = true;
+                    }
+                    if cfg.login_mode == "student" && !cfg.password.is_empty() {
+                        cfg.password.clear();
+                        changed = true;
+                    }
+                }
+                _ => {
+                    if !cfg.username.is_empty()
+                        || !cfg.school_id.is_empty()
+                        || !cfg.school_name.is_empty()
+                        || !cfg.student_id.is_empty()
+                        || !cfg.password.is_empty()
+                    {
+                        cfg.username.clear();
+                        cfg.school_id.clear();
+                        cfg.school_name.clear();
+                        cfg.student_id.clear();
+                        cfg.password.clear();
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                let _ = save_config_to_dir(&base_dir, &cfg);
+            }
+        }
+    }
     Ok(runtime::get_runtime_info(&state.backend.status()))
 }
 

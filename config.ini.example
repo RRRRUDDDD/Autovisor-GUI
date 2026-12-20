@@ -1,7 +1,13 @@
 [user-account]
+;登录方式: phone(手机号/账号登录) 或 student(学号登录)
+loginMode = phone
 ;配置账号密码，留空则打开网页后需手动登录
 ;留空时首次运行会在终端引导输入一次并自动保存到本文件, 之后即可全自动登录
 username =
+;学号登录时填写学校名称与大学学号(schoolId 可选)
+schoolId =
+schoolName =
+studentId =
 password =
 ;可选: 启用终端二维码登录(默认:False)
 qrLogin = False

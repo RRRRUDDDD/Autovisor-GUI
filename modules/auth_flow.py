@@ -15,8 +15,11 @@ from playwright.async_api import BrowserContext, Page, TimeoutError
 from modules.logger import Logger
 from modules.login import (
     describe_login_error,
+    has_auto_login_credentials,
     is_login_page,
     perform_password_login,
+    perform_student_login,
+    resolve_login_credentials,
     wait_for_login_complete,
 )
 from modules.qr_login import qr_login_for_cookies
@@ -372,17 +375,26 @@ async def _guard_login_captcha(
                         f"自动验证连续 {submits} 次未通过, 安全验证弹窗已关闭且登录未完成"
                     )
                     return
-                username = getattr(config, "username", "") if config is not None else ""
-                password = getattr(config, "password", "") if config is not None else ""
-                if not username or not password:
+                creds = resolve_login_credentials(config)
+                if not creds.is_complete:
+                    missing_kind = "学号登录信息" if creds.mode == "student" else "账号密码"
                     _blocked(
-                        "自动验证未通过且安全验证弹窗已关闭, 缺少账号密码无法重新提交登录"
+                        f"自动验证未通过且安全验证弹窗已关闭, 缺少{missing_kind}无法重新提交登录"
                     )
                     return
                 submits += 1
-                log.event("登录重试", 状态="重新提交表单", 次数=submits)
+                log.event("登录重试", 状态="重新提交表单", 方式=creds.label, 次数=submits)
                 try:
-                    await perform_password_login(page, username, password)
+                    if creds.mode == "student":
+                        await perform_student_login(
+                            page,
+                            creds.school_name,
+                            creds.student_id,
+                            creds.password,
+                            creds.school_id,
+                        )
+                    else:
+                        await perform_password_login(page, creds.username, creds.password)
                 except Exception as exc:
                     _blocked(
                         f"重新提交登录表单失败({type(exc).__name__})", cause=exc
@@ -448,11 +460,23 @@ async def auto_login(
         return
 
     login_submitted = False
-    if config.username and config.password:
+    creds = resolve_login_credentials(config)
+    if creds.is_complete:
         try:
-            log.event("自动登录", 方式="账号密码", 账号="已填写")
-            await perform_password_login(page, config.username, config.password)
-            log.info("已自动填写账号密码并提交登录表单.")
+            if creds.mode == "student":
+                log.event("自动登录", 方式="学号密码", 学校=creds.school_name, 账号="已填写")
+                await perform_student_login(
+                    page,
+                    creds.school_name,
+                    creds.student_id,
+                    creds.password,
+                    creds.school_id,
+                )
+                log.info("已自动填写学校、学号与密码并提交登录表单.")
+            else:
+                log.event("自动登录", 方式="账号密码", 账号="已填写")
+                await perform_password_login(page, creds.username, creds.password)
+                log.info("已自动填写账号密码并提交登录表单.")
             login_submitted = True
         except TimeoutError as exc:
             if is_login_page(page.url):
@@ -471,9 +495,14 @@ async def auto_login(
                 log.event("自动登录", 方式="手动", 原因=type(exc).__name__)
                 log.event("人工介入", 状态="需要", 原因="自动填写登录表单失败, 请在浏览器中手动完成登录.")
     else:
-        log.info("配置文件未填写账号密码,请在浏览器中手动登录.", shift=True)
-        log.event("自动登录", 方式="手动", 原因="未配置账号密码")
-        log.event("人工介入", 状态="需要", 原因="配置文件未填写账号密码,请在浏览器中手动登录.")
+        missing_hint = (
+            "配置文件未完整填写学号登录信息(学校/学号/密码),请在浏览器中手动登录."
+            if creds.mode == "student"
+            else "配置文件未填写账号密码,请在浏览器中手动登录."
+        )
+        log.info(missing_hint, shift=True)
+        log.event("自动登录", 方式="手动", 原因="未配置登录凭据")
+        log.event("人工介入", 状态="需要", 原因=missing_hint)
 
     login_timeout_ms = _resolve_login_timeout_ms(config)
     slider_available = _has_slider_modules(modules) or (
@@ -629,8 +658,8 @@ async def ensure_login(
             )
             log.event("登录状态", 结果="页面超时(保留Cookies)", 地址=page.url)
 
-    if not config.username or not config.password:
-        log.info("请手动填写账号密码...")
+    if not has_auto_login_credentials(config):
+        log.info("请手动填写登录信息...")
     log.info("正在等待登录完成...")
     await auto_login(context, page, config, modules, ctx=ctx)
     log.info("登录成功!")
@@ -708,8 +737,8 @@ def save_credentials_to_config(config_path: str, username: str, password: str) -
 
 
 def ensure_credentials(config) -> None:
-    """配置文件未填账号密码时, 在终端引导输入并回存, 之后即可全自动登录。"""
-    if config.username and config.password:
+    """配置文件未填登录凭据时, 在终端引导输入并回存, 之后即可全自动登录。"""
+    if has_auto_login_credentials(config):
         return
     if not config.config_path or not sys.stdin.isatty() or not sys.stdout.isatty():
         return

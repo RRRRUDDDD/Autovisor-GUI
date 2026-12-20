@@ -562,9 +562,40 @@ fn merge_and_save_session_config(
         cfg.driver = driver;
         cfg.exe_path = browser_exe;
     }
-    if req.mode == "phone" && req.remember_credentials {
-        cfg.username = req.username.trim().to_string();
-        cfg.password = req.password.clone();
+    match req.mode.as_str() {
+        "phone" => {
+            cfg.login_mode = "phone".to_string();
+            if req.remember_credentials {
+                cfg.username = req.username.trim().to_string();
+                cfg.password = req.password.clone();
+                cfg.school_id.clear();
+                cfg.school_name.clear();
+                cfg.student_id.clear();
+            } else {
+                cfg.username.clear();
+                cfg.school_id.clear();
+                cfg.school_name.clear();
+                cfg.student_id.clear();
+                cfg.password.clear();
+            }
+        }
+        "student" => {
+            cfg.login_mode = "student".to_string();
+            if req.remember_credentials {
+                cfg.username.clear();
+                cfg.school_id = req.school_id.trim().to_string();
+                cfg.school_name = req.school_name.trim().to_string();
+                cfg.student_id = req.student_id.trim().to_string();
+                cfg.password = req.password.clone();
+            } else {
+                cfg.username.clear();
+                cfg.school_id.clear();
+                cfg.school_name.clear();
+                cfg.student_id.clear();
+                cfg.password.clear();
+            }
+        }
+        _ => {}
     }
     if !discovered_courses.is_empty() {
         cfg.courses = merge_discovered_courses(&cfg.courses, discovered_courses);
@@ -1532,6 +1563,73 @@ mod tests {
         let res = merge_and_save_session_config(&base_dir, &req, None, Vec::new());
         assert!(res.is_err());
         assert_eq!(fs::read(&config_path).unwrap(), corrupt_bytes);
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn merge_and_save_session_config_syncs_student_credentials_and_clears_stale_phone() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base_dir = std::env::temp_dir().join(format!("autovisor_student_sync_{nanos}"));
+        fs::create_dir_all(&base_dir).unwrap();
+
+        // Seed stale phone credentials first
+        let phone_req = LoginRequest {
+            mode: "phone".to_string(),
+            username: "13800138000".to_string(),
+            school_id: String::new(),
+            school_name: String::new(),
+            student_id: String::new(),
+            password: "phone-pw".to_string(),
+            browser_exe: String::new(),
+            proxy: String::new(),
+            remember_credentials: true,
+            use_saved_password: false,
+        };
+        let saved_phone =
+            merge_and_save_session_config(&base_dir, &phone_req, None, Vec::new()).unwrap();
+        assert_eq!(saved_phone.login_mode, "phone");
+        assert_eq!(saved_phone.username, "13800138000");
+        assert_eq!(saved_phone.password, "phone-pw");
+
+        // Switch to student login with remember_credentials = true
+        let student_req = LoginRequest {
+            mode: "student".to_string(),
+            username: String::new(),
+            school_id: "1001".to_string(),
+            school_name: "清华大学".to_string(),
+            student_id: "20240001".to_string(),
+            password: "student-pw".to_string(),
+            browser_exe: String::new(),
+            proxy: String::new(),
+            remember_credentials: true,
+            use_saved_password: false,
+        };
+        let saved_student =
+            merge_and_save_session_config(&base_dir, &student_req, None, Vec::new()).unwrap();
+        assert_eq!(saved_student.login_mode, "student");
+        assert!(saved_student.username.is_empty());
+        assert_eq!(saved_student.school_id, "1001");
+        assert_eq!(saved_student.school_name, "清华大学");
+        assert_eq!(saved_student.student_id, "20240001");
+        assert_eq!(saved_student.password, "student-pw");
+
+        // Student login with remember_credentials = false clears stored credentials
+        let student_no_remember = LoginRequest {
+            remember_credentials: false,
+            ..student_req
+        };
+        let cleared =
+            merge_and_save_session_config(&base_dir, &student_no_remember, None, Vec::new())
+                .unwrap();
+        assert_eq!(cleared.login_mode, "student");
+        assert!(cleared.username.is_empty());
+        assert!(cleared.school_name.is_empty());
+        assert!(cleared.student_id.is_empty());
+        assert!(cleared.password.is_empty());
 
         let _ = fs::remove_dir_all(&base_dir);
     }

@@ -29,6 +29,12 @@ class Config:
         self._reload_check_interval: float = self._RELOAD_CHECK_INTERVAL
         self._override_limit_max_time = None
         self._override_limit_speed = None
+        self.login_mode = "phone"
+        self.username = ""
+        self.password = ""
+        self.school_id = ""
+        self.school_name = ""
+        self.student_id = ""
         self.proxy = ""
         self.qr_login = False
         self.qr_terminal = False
@@ -51,8 +57,18 @@ class Config:
             # 用户常量
             self._read_config()
             self.driver = self.get_driver()
-            self.username = self._config.get('user-account', 'username', raw=True)
-            self.password = self._config.get('user-account', 'password', raw=True)
+            self.username = self._config.get('user-account', 'username', raw=True, fallback='').strip()
+            self.password = self._config.get('user-account', 'password', raw=True, fallback='')
+            self.school_id = self._config.get('user-account', 'schoolId', raw=True, fallback='').strip()
+            self.school_name = self._config.get('user-account', 'schoolName', raw=True, fallback='').strip()
+            self.student_id = self._config.get('user-account', 'studentId', raw=True, fallback='').strip()
+            raw_login_mode = self._config.get('user-account', 'loginMode', raw=True, fallback='').strip().lower()
+            if raw_login_mode in ('phone', 'student'):
+                self.login_mode = raw_login_mode
+            elif self.student_id and self.school_name and not self.username:
+                self.login_mode = 'student'
+            else:
+                self.login_mode = 'phone'
             self.qr_login = self.get_bool_field('user-account', 'qrLogin', fallback=False)
             self.qr_terminal = self.get_bool_field('user-account', 'qrTerminal', fallback=False)
             self.qr_unicode = self.get_bool_field('user-account', 'qrUnicode', fallback=False)
@@ -363,9 +379,15 @@ class Config:
 
 # 以下模板用于启动时自动生成缺失的配置文件, 与 *.example 保持一致。
 CONFIG_TEMPLATE = """[user-account]
+;登录方式: phone(手机号/账号登录) 或 student(学号登录)
+loginMode = phone
 ;配置账号密码，留空则打开网页后需手动登录
 ;留空时首次运行会在终端引导输入一次并自动保存到本文件, 之后即可全自动登录
 username =
+;学号登录时填写学校名称与大学学号(schoolId 可选)
+schoolId =
+schoolName =
+studentId =
 password =
 ;可选: 启用终端二维码登录(默认:False)
 qrLogin = False
