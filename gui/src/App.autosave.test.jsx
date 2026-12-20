@@ -13,8 +13,8 @@ function makeRuntime(overrides = {}) {
     cookieExists: true,
     cookieCount: 5,
     cookieModifiedAt: null,
-    version: '1.3.2',
-    backendVersion: '3.22.2(Autovisor GUI Edition)',
+    version: '1.4.0',
+    backendVersion: '3.22.3(Autovisor GUI Edition)',
     closeBehavior: 'exit',
     detectedBrowsers: [
       {

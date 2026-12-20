@@ -1,5 +1,5 @@
 # encoding=utf-8
-__engine_version__ = "3.22.2"
-__version__ = "3.22.2(Autovisor GUI Edition)"
-__gui_version__ = "1.3.2"
+__engine_version__ = "3.22.3"
+__version__ = "3.22.3(Autovisor GUI Edition)"
+__gui_version__ = "1.4.0"
 
