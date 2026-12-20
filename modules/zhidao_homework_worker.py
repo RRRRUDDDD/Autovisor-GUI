@@ -11,7 +11,7 @@ from modules.answer_parser import parse_homework_answer
 from modules.answer_service import LlmCircuitBreaker, QuestionBankHelper
 from modules.answer_store import AiQuestionStore
 from modules.logger import Logger
-from modules.yidun_http import DEFAULT_ZHIDAO_REFERER, CaptchaTrigger
+from modules.captcha.yidun_http import DEFAULT_ZHIDAO_REFERER, CaptchaTrigger
 from modules.zhidao.answering import HomeworkAnswerStrategy
 from modules.zhidao.http_captcha import HttpCaptchaHelper
 from modules.zhidao.prompts import (

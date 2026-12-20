@@ -146,19 +146,9 @@ def select_pending_hike_homeworks(
 
 
 def _has_host_cookie(session, host: str, names: tuple[str, ...]) -> bool:
-    jar = getattr(session, "cookies", None)
-    if jar is None:
-        return False
-    target = host.lower()
-    allowed = set(names)
-    for cookie in jar:
-        if getattr(cookie, "name", "") not in allowed:
-            continue
-        domain = str(getattr(cookie, "domain", "") or "").lstrip(".").lower()
-        if domain == target or (domain and target.endswith("." + domain)):
-            if getattr(cookie, "value", ""):
-                return True
-    return False
+    from modules.http_utils import has_host_cookie
+
+    return has_host_cookie(session, host, names)
 
 
 def _is_hiexam_auth_error(

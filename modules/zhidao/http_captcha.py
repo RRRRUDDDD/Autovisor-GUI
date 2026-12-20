@@ -5,8 +5,8 @@ from __future__ import annotations
 import inspect
 
 from modules.logger import Logger
-from modules.yidun_fp import get_session_fp, is_valid_fp, normalize_fp
-from modules.yidun_http import (
+from modules.captcha.yidun_fp import get_session_fp, is_valid_fp, normalize_fp
+from modules.captcha.yidun_http import (
     DEFAULT_ZHIDAO_REFERER,
     CaptchaTrigger,
     YidunHttpSolver,

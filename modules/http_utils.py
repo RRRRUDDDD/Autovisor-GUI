@@ -88,3 +88,31 @@ def create_retry_session(
     if headers:
         session.headers.update(headers)
     return session
+
+
+def has_host_cookie(
+    session,
+    host: str,
+    names: str | tuple[str, ...],
+    *,
+    allow_empty_domain: bool = False,
+) -> bool:
+    """检查 session.cookies 中是否存在匹配目标主机域名的非空 Cookie。"""
+    jar = getattr(session, "cookies", None)
+    if jar is None:
+        return False
+    target = str(host or "").lower()
+    allowed = {names} if isinstance(names, str) else set(names)
+    for cookie in jar:
+        if getattr(cookie, "name", "") not in allowed:
+            continue
+        if not getattr(cookie, "value", ""):
+            continue
+        domain = str(getattr(cookie, "domain", "") or "").lstrip(".").lower()
+        if (
+            (allow_empty_domain and not domain)
+            or domain == target
+            or (domain and target.endswith("." + domain))
+        ):
+            return True
+    return False

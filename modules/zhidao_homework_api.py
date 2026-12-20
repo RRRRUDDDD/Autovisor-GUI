@@ -120,10 +120,10 @@ def extract_course_meta(payload) -> dict:
 
 def _maybe_int(value, default: int = 0) -> int:
     """契约里部分 ID 要求整数; 传字符串时尽量转换, 失败回退默认值."""
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
+    from modules.text_utils import maybe_int
+
+    result = maybe_int(value, default=default)
+    return default if result is None else int(result)
 
 
 def parse_exam_page_url(url: str | None) -> dict:

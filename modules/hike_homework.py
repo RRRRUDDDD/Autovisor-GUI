@@ -743,7 +743,7 @@ async def auto_answer_hike_homework(
 
     # 若触发人机验证先处理
     try:
-        from modules.slider import captcha_visible
+        from modules.captcha.slider import captcha_visible
 
         if await captcha_visible(page):
             await _settle_captcha(page, config)

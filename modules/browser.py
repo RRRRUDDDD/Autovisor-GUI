@@ -18,7 +18,7 @@ from modules.quiz_dom import TargetClosedError
 
 from modules.http_utils import build_playwright_proxy
 from modules.utils import get_resource_path
-from modules.yidun_fp import YidunFpCollector
+from modules.captcha.yidun_fp import YidunFpCollector
 
 
 @dataclass

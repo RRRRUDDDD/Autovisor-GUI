@@ -316,7 +316,7 @@ async def _reload_for_captcha(page) -> bool:
 
 async def _settle_captcha(page, config) -> bool:
     """作业接口触发人机验证: 显示窗口, 自动/手动处理后再决定是否重试."""
-    from modules.slider import captcha_visible, slider_verify
+    from modules.captcha.slider import captcha_visible, slider_verify
     from modules.window_control import display_window, hide_window, should_hide_window
 
     hidden = should_hide_window(config)
@@ -403,7 +403,7 @@ async def _try_zhidao_api(page, config, params: dict) -> dict:
     """用浏览器 Cookie 构造加密 API 客户端并同步作答, 不修改页面."""
     from modules.ai_analysis_api import AiAnalysisApi
     from modules.answer_store import AiQuestionStore
-    from modules.yidun_fp import get_session_fp, probe_fp_from_page
+    from modules.captcha.yidun_fp import get_session_fp, probe_fp_from_page
     from modules.zhidao_exam_api import ZhidaoExamApi
     from modules.zhidao_exam_worker import ZhidaoExamWorker
     from modules.zhidao_homework_api import ZhidaoHomeworkApi
@@ -692,5 +692,6 @@ async def auto_answer_homework(
 
 
 def _brief(text: str, limit: int = 60) -> str:
-    cleaned = " ".join(str(text or "").split())
-    return cleaned if len(cleaned) <= limit else f"{cleaned[:limit]}..."
+    from modules.text_utils import brief
+
+    return brief(text, limit=limit)

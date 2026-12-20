@@ -97,3 +97,18 @@ def parse_percent(
     if not digits:
         return default
     return max(0, min(int(digits), 100))
+
+
+def maybe_int(value, *, default=None, preserve_unparsed: bool = False):
+    """尽量将字符串/数字解析为 int；preserve_unparsed=True 时无法解析返回原值，否则返回 default。"""
+    if isinstance(value, bool) or value is None:
+        return value if preserve_unparsed else default
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    if not text:
+        return value if preserve_unparsed else default
+    try:
+        return int(text)
+    except (TypeError, ValueError):
+        return value if preserve_unparsed else default

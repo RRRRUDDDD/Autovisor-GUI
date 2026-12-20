@@ -24,7 +24,7 @@ from modules.login import (
 )
 from modules.qr_login import qr_login_for_cookies
 from modules.runtime_bootstrap import RunContext
-from modules.slider import captcha_visible, slider_verify
+from modules.captcha.slider import captcha_visible, slider_verify
 from modules.utils import (
     clear_cookies,
     filter_zhihuishu_cookies,
@@ -178,7 +178,7 @@ async def _capture_login_timeout_diagnostics(page: Page, log):
         detail = None
     unsupported = None
     try:
-        from modules.captcha_router import describe_other_mode
+        from modules.captcha.captcha_router import describe_other_mode
 
         unsupported = await describe_other_mode(page)
     except Exception as exc:
@@ -265,7 +265,7 @@ def _has_slider_modules(modules) -> bool:
 
 async def _detect_unsupported_captcha(page: Page, *, logger=None) -> str | None:
     try:
-        from modules.captcha_router import describe_other_mode
+        from modules.captcha.captcha_router import describe_other_mode
 
         return await describe_other_mode(page)
     except Exception as exc:
@@ -646,7 +646,7 @@ async def ensure_login(
             log.warn("检测到 Cookies 已失效, 将重新登录.", shift=True)
             log.event("登录状态", 结果="Cookies 失效", 地址=page.url)
             clear_cookies(cookie_path)
-            from modules.yidun_fp import clear_session_fp
+            from modules.captcha.yidun_fp import clear_session_fp
 
             clear_session_fp(context)
             remember_login_cookies(None, ctx=ctx)

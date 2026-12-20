@@ -218,12 +218,7 @@ def match_bank_options(
 
     # 2. 单选题 / 判断题精确文本匹配
     if qtype in (int(QuestionType.SINGLE), int(QuestionType.JUDGE)):
-        parts = [p.strip() for p in _STRONG_SPLIT_RE.split(raw_answer) if p.strip()]
-        if len(parts) > 1:
-            # 题库返回多段文本时仅在整体恰好匹配某选项时才直出
-            hit = _match_single_option_text(raw_answer, normalized_options)
-        else:
-            hit = _match_single_option_text(raw_answer, normalized_options)
+        hit = _match_single_option_text(raw_answer, normalized_options)
         if hit is None:
             return None
         if str(hit) in excluded_set or (str(hit),) in wrong_sigs:

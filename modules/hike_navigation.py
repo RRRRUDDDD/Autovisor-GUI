@@ -290,18 +290,9 @@ def pick_hike_file_id_from_last_study(payload) -> str:
 
 
 def _has_host_cookie(session, host: str, name: str) -> bool:
-    jar = getattr(session, "cookies", None)
-    if jar is None:
-        return False
-    target = host.lower()
-    for cookie in jar:
-        if getattr(cookie, "name", "") != name:
-            continue
-        domain = str(getattr(cookie, "domain", "") or "").lstrip(".").lower()
-        if domain == target or (domain and target.endswith("." + domain)):
-            if getattr(cookie, "value", ""):
-                return True
-    return False
+    from modules.http_utils import has_host_cookie
+
+    return has_host_cookie(session, host, name)
 
 
 def _is_studyresources_auth_error(status: int, body: dict | None, *, non_json: bool = False) -> bool:

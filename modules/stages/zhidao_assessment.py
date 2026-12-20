@@ -254,7 +254,7 @@ async def _resolve_course_meta_with_captcha(
 async def _prepare_assessment_runtime(
     page: Page, config, logger
 ) -> _AssessmentRuntime:
-    from modules.yidun_fp import get_session_fp, probe_fp_from_page
+    from modules.captcha.yidun_fp import get_session_fp, probe_fp_from_page
 
     proxy = str(getattr(config, "proxy", "") or "").strip()
     auto_submit = bool(quiz_page.llm.conf().get("auto_submit", False))
@@ -490,7 +490,7 @@ async def _verify_and_sync_exam_session(
     course_url: str,
 ) -> bool:
     """等待正式考试人工验证并在验证后同步会话 Cookie/指纹；失败时记录汇总并返回 False。"""
-    from modules.yidun_fp import get_session_fp, probe_fp_from_page
+    from modules.captcha.yidun_fp import get_session_fp, probe_fp_from_page
 
     try:
         verified = await _wait_for_exam_manual_verification(
