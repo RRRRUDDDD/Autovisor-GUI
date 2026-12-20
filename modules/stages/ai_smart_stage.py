@@ -25,10 +25,12 @@ from modules.answer_store import AiQuestionStore
 from modules.exam_api import complete_non_video_resources_via_api, is_free_exam
 from modules.exam_ctx import AiFormalExamCtx, ExamApi, ExamRunner
 from modules.runtime_bootstrap import build_page_exam_api, resolve_cancel_event
+from modules.stages.hike_assessment import run_hike_assessment_stage
 from modules.url_router import (
     KIND_EXAM,
     KIND_HIKE_EXAM,
     KIND_HIKE_HOMEWORK,
+    KIND_HIKE_HOMEWORK_LIST,
     KIND_HOMEWORK,
     KIND_KNOWLEDGE_STUDY,
     KIND_LEARN_PAGE,
@@ -42,6 +44,7 @@ _DIRECT_TASK_KINDS = (
     KIND_EXAM,
     KIND_HIKE_HOMEWORK,
     KIND_HIKE_EXAM,
+    KIND_HIKE_HOMEWORK_LIST,
     KIND_TEST_DETAIL,
     KIND_LEARN_PAGE,
 )
@@ -621,6 +624,18 @@ async def run_task_url(
             已交卷=stats.get("submitted", False),
         )
         return stats
+    if kind == KIND_HIKE_HOMEWORK_LIST:
+        hike_stage_fn = _av("run_hike_assessment_stage", run_hike_assessment_stage)
+        summary = await hike_stage_fn(page, course_url, parsed, config, logger)
+        hw_bucket = (summary or {}).get("homework") or {}
+        logger.event(
+            "任务链接",
+            类型=kind,
+            发现=hw_bucket.get("found", 0),
+            完成=hw_bucket.get("done", 0),
+            失败=hw_bucket.get("failed", 0),
+        )
+        return summary
     if kind == KIND_TEST_DETAIL:
         return await formal_route_fn(page, parsed, config, logger)
     return await learn_route_fn(

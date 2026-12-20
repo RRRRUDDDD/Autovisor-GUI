@@ -280,6 +280,7 @@ pub(crate) fn infer_title(url: &str, idx: usize) -> String {
         "知到考试"
     } else if lower.contains("/athomeworkexam/stu/homeworkq/exerciselist")
         || lower.contains("/athomeworkexam/stu/homeworkq/dohomework")
+        || lower.contains("wenda.zhihuishu.com/stu/courseinfo/homeworkexam")
     {
         "校内课作业"
     } else if lower.contains("/athomeworkexam/stu/examq/examexercise")

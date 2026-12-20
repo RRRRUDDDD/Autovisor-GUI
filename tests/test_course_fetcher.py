@@ -981,6 +981,12 @@ class CourseFetcherTests(unittest.TestCase):
         full_hike = "https://hike.zhihuishu.com/aidedteaching/sourceLearning/sourceLearning?courseId=11559973&fileId=35338435"
 
         self.assertEqual(classify_course_url(wenda_url), "翻转 / 智慧课")
+        self.assertEqual(
+            classify_course_url(
+                "https://wenda.zhihuishu.com/stu/courseInfo/homeworkExam/?courseId=11528980"
+            ),
+            "校内课作业",
+        )
         self.assertIsNone(classify_course_url("https://wenda.zhihuishu.com/question/123"))
 
         merged = dedupe_courses(

@@ -15,6 +15,7 @@ KIND_HOMEWORK = "dohomework"
 KIND_EXAM = "doexam"
 KIND_HIKE_HOMEWORK = "hikeHomework"
 KIND_HIKE_EXAM = "hikeExam"
+KIND_HIKE_HOMEWORK_LIST = "hikeHomeworkList"
 KIND_LEARN_PAGE = "learnPage"
 KIND_KNOWLEDGE_STUDY = "knowledgeStudy"
 KIND_TEST_DETAIL = "testDetail"
@@ -161,6 +162,30 @@ def parse_hike_homework(url) -> dict:
     return result
 
 
+def parse_hike_homework_list(url) -> dict:
+    """解析校内课/翻转课作业考试列表页链接 (wenda.zhihuishu.com/stu/courseInfo/homeworkExam?courseId=...)."""
+    raw = unquote(str(url or "")).strip()
+    if not raw:
+        return {}
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return {}
+    host = (parsed.hostname or "").lower()
+    if host != "wenda.zhihuishu.com" and not host.endswith(".wenda.zhihuishu.com"):
+        return {}
+    path = (parsed.path or "").lower().rstrip("/")
+    if not path.endswith("/stu/courseinfo/homeworkexam"):
+        return {}
+    course_id = str(_query(raw).get("courseId") or "").strip()
+    if not course_id:
+        return {}
+    return {
+        "kind": KIND_HIKE_HOMEWORK_LIST,
+        "courseId": course_id,
+    }
+
+
 def parse_course_url(url) -> dict:
     raw = unquote(str(url or ""))
     recruit = _query(raw).get("recruitAndCourseId") or ""
@@ -174,6 +199,7 @@ def parse_url(url) -> dict:
     for parser in (
         parse_exam_url,
         parse_hike_homework,
+        parse_hike_homework_list,
         parse_test_detail,
         parse_learn_page,
         parse_knowledge_study,

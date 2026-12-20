@@ -111,6 +111,30 @@ class ParseHikeHomeworkUrlTest(unittest.TestCase):
             {},
         )
 
+    def test_wenda_homework_exam_list_url(self):
+        url = "https://wenda.zhihuishu.com/stu/courseInfo/homeworkExam/?courseId=11528980"
+        self.assertEqual(
+            url_router.parse_hike_homework_list(url),
+            {
+                "kind": url_router.KIND_HIKE_HOMEWORK_LIST,
+                "courseId": "11528980",
+            },
+        )
+        self.assertEqual(url_router.task_kind(url), url_router.KIND_HIKE_HOMEWORK_LIST)
+        self.assertTrue(url_router.is_task_url(url))
+        self.assertEqual(
+            url_router.parse_hike_homework_list(
+                "https://wenda.zhihuishu.com/stu/courseInfo/studyResource?courseId=11528980"
+            ),
+            {},
+        )
+        self.assertEqual(
+            url_router.parse_hike_homework_list(
+                "https://wenda.zhihuishu.com/stu/courseInfo/homeworkExam/"
+            ),
+            {},
+        )
+
 
 class ParseLearnAndKnowledgeTest(unittest.TestCase):
     def test_learn_page_path(self):

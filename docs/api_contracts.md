@@ -61,6 +61,7 @@
 | `kg-ai-run.zhihuishu.com/run/gateway/t` | AI 课程试卷、资源列表、资源完成、开考/详情 | `ai_task` |
 | `kg-run-student.zhihuishu.com/student/gateway/t` | AI 课程任务列表（`taskList`） | `ai_task` |
 | `studyresources.zhihuishu.com/studyResources/stuResouce` | Hike 翻转/智慧课资源树、最近文件、文档已读 | 无（CAS 票据） |
+| `hiexam-server.zhihuishu.com/zhsathome/homeworkUser/List` | Hike 翻转/校内课作业列表扫描 | 无（CAS 票据） |
 | `ai-course-assistant-api.zhihuishu.com` | 官方 AI 解析（明文 JSON/SSE） | 无（不加密） |
 | `c.dun.163.com` | 易盾验证码纯 HTTP 三段式协议与 `fp` 被动采集 | 易盾自定义加密 / JSONP |
 
@@ -122,15 +123,16 @@
   - 填空题（`questionType == 3`）作答复用 PPT 参考资料、课程/主题/知识点上下文与题库参考；回读时提取清洗后的标准/正确选项文本并用 `"/"` 拼接（不得拼接 `option["id"]`）。
 - **官方 AI 解析**：`GET https://ai-course-assistant-api.zhihuishu.com/api/v1/user/info` 取 `data.userId`；`POST /api/v1/question/analysis/thread/run` 请求体 `{courseId, recruitId, userRole: "STUDENT", userId: int, threadId: "", questionId: int, regenerate: false, runId: null}`，按 UTF-8 解析 SSE `choices[0].message.content` 至 `stop == true`（`ZhidaoAnswerer` 结合 `_ThinkAwareAimTracker` 提前结束流并带总超时上限）。
 
-### 4.4 Hike 翻转/智慧课资源接口（`studyresources.zhihuishu.com`，CAS 票据）
+### 4.4 Hike 翻转/智慧课资源与作业列表接口（CAS 票据）
 
-实现：`modules/hike_navigation.py`。
+实现：`modules/hike_navigation.py`、`modules/stages/hike_assessment.py`。
 
 | 路径 | 请求参数与用途 |
 | --- | --- |
-| `GET /studyResources/stuResouce/queryResourceMenuTree` | `courseId=<cid>&_=<ms>`；获取课程资源树，解析目标视频 `fileId` 与未完成的非视频文档节点 |
-| `GET /studyResources/stuResouce/queryLastStudyFile` | `courseId=<cid>&_=<ms>`；`queryResourceMenuTree` 不可用时的 `fileId` 兜底 |
-| `GET /studyResources/stuResouce/stuViewFile` | `courseId=<cid>&fileId=<fid>`；将未完成的非视频文档节点标记已读 |
+| `GET studyresources.zhihuishu.com/studyResources/stuResouce/queryResourceMenuTree` | `courseId=<cid>&_=<ms>`；获取课程资源树，解析目标视频 `fileId` 与未完成的非视频文档节点 |
+| `GET studyresources.zhihuishu.com/studyResources/stuResouce/queryLastStudyFile` | `courseId=<cid>&_=<ms>`；`queryResourceMenuTree` 不可用时的 `fileId` 兜底 |
+| `GET studyresources.zhihuishu.com/studyResources/stuResouce/stuViewFile` | `courseId=<cid>&fileId=<fid>`；将未完成的非视频文档节点标记已读 |
+| `GET hiexam-server.zhihuishu.com/zhsathome/homeworkUser/List` | `courseId=<cid>&pageIndex=<1..>&pageSize=20&key=&completeTab=2&uuid=<uuid>&dateFormate=<ms>`（明文 GET，不经过 `secretStr` 加密）；未登录时返回响应头 `loginstatus: timeout` 与跳转脚本，经 CAS 换票后分页返回 `rt.list[]` 与 `rt.rowCount`（`paperId > 0` 且 `status in (1, 2)` 对应 `hiexam.zhihuishu.com/atHomeworkExam/stu/homeworkQ/exerciseList/<homeworkId>/exerciseList/7/6/<courseId>`） |
 
 ### 4.5 易盾验证码纯 HTTP 协议与 `fp` 被动采集（`c.dun.163.com`）
 

@@ -182,6 +182,13 @@ mod tests {
         );
         assert_eq!(
             infer_title(
+                "https://wenda.zhihuishu.com/stu/courseInfo/homeworkExam/?courseId=11528980",
+                6
+            ),
+            "校内课作业 6"
+        );
+        assert_eq!(
+            infer_title(
                 "https://hiexam.zhihuishu.com/atHomeworkExam/stu/examQ/examexercise/4093623/examexercise/6/6/11528980?formFlag=1",
                 5
             ),

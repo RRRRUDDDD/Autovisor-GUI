@@ -8,6 +8,7 @@ from modules.url_router import (
     KIND_EXAM,
     KIND_HIKE_EXAM,
     KIND_HIKE_HOMEWORK,
+    KIND_HIKE_HOMEWORK_LIST,
     KIND_HOMEWORK,
     KIND_KNOWLEDGE_STUDY,
     KIND_LEARN_PAGE,
@@ -24,6 +25,13 @@ HIKE_HOMEWORK_URL = (
 HIKE_EXAM_URL = (
     "https://hiexam.zhihuishu.com/atHomeworkExam/stu/examQ/"
     "examexercise/4093623/examexercise/6/6/11528980?formFlag=1"
+)
+HIKE_HOMEWORK_LIST_URL = (
+    "https://wenda.zhihuishu.com/stu/courseInfo/homeworkExam/?courseId=11528980"
+)
+HIKE_COURSE_URL = (
+    "https://hike.zhihuishu.com/aidedteaching/sourceLearning/sourceLearning"
+    "?courseId=11528980&fileId=35338435"
 )
 TEST_DETAIL_URL = "https://ai-smart-course-student-pro.zhihuishu.com/testDetail/100/200/300/400"
 LEARN_PAGE_URL = "https://ai-smart-course-student-pro.zhihuishu.com/learnPage/100/200/300"
@@ -53,6 +61,7 @@ class CourseRouteTests(unittest.TestCase):
             EXAM_URL: KIND_EXAM,
             HIKE_HOMEWORK_URL: KIND_HIKE_HOMEWORK,
             HIKE_EXAM_URL: KIND_HIKE_EXAM,
+            HIKE_HOMEWORK_LIST_URL: KIND_HIKE_HOMEWORK_LIST,
             TEST_DETAIL_URL: KIND_TEST_DETAIL,
             LEARN_PAGE_URL: KIND_LEARN_PAGE,
         }
@@ -130,6 +139,26 @@ class TaskUrlDispatchTests(unittest.IsolatedAsyncioTestCase):
             logger.event.assert_any_call(
                 "任务链接", 类型=kind, 作答=4, 已交卷=False
             )
+
+    async def test_hike_homework_list_url_routes_to_hike_assessment_stage(self):
+        logger = MagicMock()
+        parsed = parse_url(HIKE_HOMEWORK_LIST_URL)
+        self.assertEqual(parsed.get("kind"), KIND_HIKE_HOMEWORK_LIST)
+        hike_stage = AsyncMock(
+            return_value={
+                "course_id": "11528980",
+                "homework": {"found": 2, "done": 2, "skipped": 0, "failed": 0, "details": []},
+            }
+        )
+        with patch.object(Autovisor, "run_hike_assessment_stage", hike_stage):
+            summary = await Autovisor.run_task_url(
+                None, HIKE_HOMEWORK_LIST_URL, parsed, _config(), logger, None
+            )
+        hike_stage.assert_awaited_once()
+        self.assertEqual(summary["homework"]["done"], 2)
+        logger.event.assert_any_call(
+            "任务链接", 类型=KIND_HIKE_HOMEWORK_LIST, 发现=2, 完成=2, 失败=0
+        )
 
     async def test_test_detail_routes_to_formal_exam(self):
         parsed = parse_url(TEST_DETAIL_URL)
@@ -940,6 +969,7 @@ class ZhidaoSharedCourseAssessmentTests(unittest.IsolatedAsyncioTestCase):
             run_exam = AsyncMock(return_value={})
             run_mastery = AsyncMock(return_value={})
             run_assessment = AsyncMock(return_value={})
+            run_hike_assessment = AsyncMock(return_value={})
             notifier = MagicMock()
             notifier.notify_finish = AsyncMock()
             notifier.notify_error = AsyncMock()
@@ -968,6 +998,7 @@ class ZhidaoSharedCourseAssessmentTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(Autovisor, "run_exam_stage", run_exam),
                 patch.object(Autovisor, "run_mastery_stage", run_mastery),
                 patch.object(Autovisor, "run_zhidao_assessment_stage", run_assessment),
+                patch.object(Autovisor, "run_hike_assessment_stage", run_hike_assessment),
                 patch.object(Autovisor.Notifier, "from_config", return_value=notifier),
                 patch.object(Autovisor.quiz_page.llm, "enabled", return_value=False),
                 patch.object(Autovisor.quiz_page.llm, "vision_enabled", return_value=False),
@@ -986,6 +1017,7 @@ class ZhidaoSharedCourseAssessmentTests(unittest.IsolatedAsyncioTestCase):
                 "run_exam": run_exam,
                 "run_mastery": run_mastery,
                 "run_assessment": run_assessment,
+                "run_hike_assessment": run_hike_assessment,
                 "notifier": notifier,
             }
 
@@ -1005,6 +1037,109 @@ class ZhidaoSharedCourseAssessmentTests(unittest.IsolatedAsyncioTestCase):
         res_ai["run_resources"].assert_not_awaited()
         res_ai["run_exam"].assert_awaited_once()
         res_ai["run_mastery"].assert_awaited_once()
+
+        # 3. 校内/翻转课 (Hike): 跳过视频与文档阶段, 直接走校内课作业自动扫描与作答
+        res_hike = await _run_quiz_only(HIKE_COURSE_URL)
+        self.assertTrue(res_hike["ok"])
+        res_hike["detect_catalog"].assert_not_awaited()
+        res_hike["run_course"].assert_not_awaited()
+        res_hike["run_assessment"].assert_not_awaited()
+        res_hike["run_hike_assessment"].assert_awaited_once()
+        self.assertEqual(
+            res_hike["run_hike_assessment"].call_args[0][2]["courseId"],
+            "11528980",
+        )
+
+    async def test_normal_study_mode_hike_course_runs_docs_and_homework_stage(self):
+        from contextlib import ExitStack
+        from modules.course_runner import CourseOutcome
+
+        page = MagicMock()
+        page.url = HIKE_COURSE_URL
+        page.goto = AsyncMock()
+        page.wait_for_timeout = AsyncMock()
+        page.evaluate = AsyncMock(return_value=None)
+        page.is_closed = MagicMock(return_value=False)
+
+        context = MagicMock()
+        context.on = MagicMock()
+        context.cookies = AsyncMock(return_value=[])
+        session = MagicMock()
+        session.page = page
+        session.context = context
+        session.close = AsyncMock()
+
+        pw_cm = MagicMock()
+        pw_cm.__aenter__ = AsyncMock(return_value=MagicMock())
+        pw_cm.__aexit__ = AsyncMock(return_value=False)
+
+        async def _idle(*_a, **_kw):
+            await asyncio.sleep(60)
+
+        cfg = _config(
+            course_urls=[HIKE_COURSE_URL],
+            enableAutoCaptcha=False,
+            attach_existing_chrome=False,
+            enableZhidaoQuiz=False,
+            enableHideWindow=False,
+            enableHomeworkApi=True,
+            enableFormalExamApi=True,
+            reviewMode=False,
+            quizOnlyMode=False,
+            username="",
+            password="",
+        )
+        fake_catalog = SimpleNamespace(name="hike", course_title="")
+        run_course_mock = AsyncMock(return_value=CourseOutcome.COMPLETED)
+        complete_docs = AsyncMock(return_value={"found": 0, "done": 0, "failed": 0})
+        run_hike_assessment = AsyncMock(return_value={})
+        notifier = MagicMock()
+        notifier.notify_finish = AsyncMock()
+        notifier.notify_error = AsyncMock()
+        notifier.notify_verify = AsyncMock()
+
+        patches = [
+            patch.object(Autovisor, "async_playwright", return_value=pw_cm),
+            patch.object(Autovisor, "load_cookies", return_value=[]),
+            patch.object(Autovisor, "maybe_qr_login", AsyncMock(return_value=[])),
+            patch.object(Autovisor, "create_browser_session", AsyncMock(return_value=session)),
+            patch.object(Autovisor, "ensure_login", AsyncMock(return_value=True)),
+            patch.object(Autovisor, "persist_login_cookies", AsyncMock()),
+            patch.object(Autovisor, "should_hide_window", return_value=False),
+            patch.object(Autovisor, "is_hike_404_page", AsyncMock(return_value=False)),
+            patch.object(Autovisor, "wait_for_verify", side_effect=_idle),
+            patch.object(Autovisor, "video_optimize", side_effect=_idle),
+            patch.object(Autovisor, "skip_questions", side_effect=_idle),
+            patch.object(Autovisor, "play_video", side_effect=_idle),
+            patch.object(Autovisor, "dismiss_popups", side_effect=_idle),
+            patch.object(Autovisor, "periodic_cookie_sync", side_effect=_idle),
+            patch.object(Autovisor, "task_monitor", side_effect=_idle),
+            patch.object(
+                Autovisor,
+                "detect_catalog_after_verification",
+                AsyncMock(return_value=fake_catalog),
+            ),
+            patch.object(Autovisor, "optimize_page", AsyncMock()),
+            patch.object(Autovisor, "run_course", run_course_mock),
+            patch.object(Autovisor, "complete_hike_document_nodes", complete_docs),
+            patch.object(Autovisor, "run_hike_assessment_stage", run_hike_assessment),
+            patch.object(Autovisor.Notifier, "from_config", return_value=notifier),
+            patch.object(Autovisor.quiz_page.llm, "enabled", return_value=False),
+            patch.object(Autovisor.quiz_page.llm, "vision_enabled", return_value=False),
+        ]
+        with ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            ok = await Autovisor.main(cfg)
+
+        self.assertTrue(ok)
+        run_course_mock.assert_awaited_once()
+        complete_docs.assert_awaited_once()
+        run_hike_assessment.assert_awaited_once()
+        self.assertEqual(
+            run_hike_assessment.call_args[0][2]["courseId"],
+            "11528980",
+        )
 
     async def test_learn_page_route_skips_resources_in_quiz_only_mode(self):
         parsed = {

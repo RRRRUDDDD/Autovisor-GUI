@@ -36,6 +36,11 @@ describe('configModel', () => {
     ).toMatchObject({ key: 'hike-homework', label: '校内课作业' });
     expect(
       detectCourseType(
+        'https://wenda.zhihuishu.com/stu/courseInfo/homeworkExam/?courseId=11528980'
+      )
+    ).toMatchObject({ key: 'hike-homework', label: '校内课作业' });
+    expect(
+      detectCourseType(
         'https://hiexam.zhihuishu.com/atHomeworkExam/stu/examQ/examexercise/4093623/examexercise/6/6/11528980?formFlag=1'
       )
     ).toMatchObject({ key: 'hike-exam', label: '校内课考试' });

@@ -226,7 +226,10 @@ export function detectCourseType(rawUrl) {
   if (/\/doexam\//.test(url)) {
     return { key: 'exam', label: '知到考试', cls: 'bg-error-container text-on-error-container' };
   }
-  if (/\/athomeworkexam\/stu\/homeworkq\/(?:exerciselist|dohomework)/.test(url)) {
+  if (
+    /\/athomeworkexam\/stu\/homeworkq\/(?:exerciselist|dohomework)/.test(url)
+    || url.includes('wenda.zhihuishu.com/stu/courseinfo/homeworkexam')
+  ) {
     return { key: 'hike-homework', label: '校内课作业', cls: 'bg-primary-container text-on-primary-container' };
   }
   if (/\/athomeworkexam\/stu\/examq\/(?:examexercise|doexam)/.test(url)) {

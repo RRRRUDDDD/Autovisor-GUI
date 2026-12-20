@@ -205,6 +205,10 @@ def classify_course_url(url: str) -> str | None:
         if (
             "/athomeworkexam/stu/homeworkq/exerciselist" in lower_full
             or "/athomeworkexam/stu/homeworkq/dohomework" in lower_full
+            or (
+                (host == "wenda.zhihuishu.com" or host.endswith(".wenda.zhihuishu.com"))
+                and "/stu/courseinfo/homeworkexam" in (parsed.path or "").lower()
+            )
         ):
             return "校内课作业"
         if (

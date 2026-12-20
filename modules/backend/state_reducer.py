@@ -26,6 +26,7 @@ EVT_KP_EXAM_RESULT = "知识点考试结果"
 EVT_RESOURCE_FILL = "资源补齐"
 EVT_ZHIDAO_HOMEWORK = "知到作业"
 EVT_ZHIDAO_EXAM = "知到考试"
+EVT_HIKE_HOMEWORK = "校内课作业"
 EVT_TIME_LIMIT = "达到课程时限"
 EVT_MANUAL_ATTENTION = "人工介入"
 EVT_SECURITY_VERIFY = "安全验证"
@@ -452,6 +453,9 @@ EVENT_HANDLERS: dict[str, Callable[[dict, dict], bool]] = {
     ),
     EVT_ZHIDAO_EXAM: _make_zhidao_assessment_handler(
         EVT_ZHIDAO_EXAM, critical_on_failure=True
+    ),
+    EVT_HIKE_HOMEWORK: _make_zhidao_assessment_handler(
+        EVT_HIKE_HOMEWORK, critical_on_failure=False
     ),
     EVT_TIME_LIMIT: _handle_time_limit,
     EVT_MANUAL_ATTENTION: _handle_manual_attention,

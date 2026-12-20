@@ -95,6 +95,9 @@ from modules.stages.ai_smart_stage import (  # noqa: F401
     run_resources_stage,
     run_task_url,
 )
+from modules.stages.hike_assessment import (  # noqa: F401
+    run_hike_assessment_stage,
+)
 from modules.stages.zhidao_assessment import (  # noqa: F401
     _run_vision_fallback_on_url,
     _run_zhidao_with_captcha,
@@ -485,7 +488,13 @@ async def _main_impl(
                     logger.event("任务链接", 类型=kind, 地址=course_url)
                     await persist_login_cookies(context, ctx=ctx)
                     ctx.playback_enabled.clear()
-                    pause_popups = kind in ("dohomework", "doexam", "hikeHomework", "hikeExam")
+                    pause_popups = kind in (
+                        "dohomework",
+                        "doexam",
+                        "hikeHomework",
+                        "hikeExam",
+                        "hikeHomeworkList",
+                    )
                     if pause_popups:
                         ctx.popups_enabled.clear()
                     try:
@@ -624,6 +633,9 @@ async def _main_impl(
                 assessment_enabled = getattr(
                     config, "enableHomeworkApi", True
                 ) or getattr(config, "enableFormalExamApi", True)
+                hike_info = parse_hike_course_url(course_url) or parse_hike_course_url(
+                    getattr(page, "url", "")
+                )
                 if assessment_parsed.get("recruitAndCourseId") and assessment_enabled:
                     ctx.popups_enabled.clear()
                     try:
@@ -652,14 +664,30 @@ async def _main_impl(
                         logger.log_exception("知到作业/考试阶段失败.", exc)
                     finally:
                         ctx.popups_enabled.set()
-                elif is_quiz_only:
-                    if not assessment_parsed.get("recruitAndCourseId"):
-                        logger.info(
-                            "当前课程链接暂不支持自动作业/考试检测（无 recruitAndCourseId），已跳过."
+                elif hike_info.get("courseId") and getattr(
+                    config, "enableHomeworkApi", True
+                ):
+                    ctx.popups_enabled.clear()
+                    try:
+                        await run_hike_assessment_stage(
+                            page, course_url, hike_info, config, logger
                         )
-                    else:
+                    except Exception as exc:
+                        logger.log_exception("校内课作业阶段失败.", exc)
+                    finally:
+                        ctx.popups_enabled.set()
+                elif is_quiz_only:
+                    if assessment_parsed.get("recruitAndCourseId"):
                         logger.warn(
                             "当前知到作业与正式考试开关均已关闭，已跳过本课程做题检测."
+                        )
+                    elif hike_info.get("courseId"):
+                        logger.warn(
+                            "当前作业开关已关闭，已跳过本课程校内课作业检测."
+                        )
+                    else:
+                        logger.info(
+                            "当前课程链接暂不支持自动作业/考试检测（无 recruitAndCourseId 或校内课 courseId），已跳过."
                         )
             shutdown_armed = bool(getattr(config, "shutdownOnComplete", False))
             exam_needs_attention = assessment_failed > 0 or exam_needs_manual_submit
