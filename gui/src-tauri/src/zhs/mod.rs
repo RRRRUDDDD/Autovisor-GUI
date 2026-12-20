@@ -897,7 +897,7 @@ pub fn execute_zhs_login(
                         r#"(() => ({
                             url: window.location.href || '',
                             ready: document.readyState || '',
-                            hasNewLoginForm: Boolean(document.querySelector('.login-tabs, input[name="mobile"], input[name="unid"]'))
+                            hasNewLoginForm: Boolean(document.querySelector('.login-tabs, input[name="username"], input[name="mobile"], input[name="unid"]'))
                         }))()"#,
                     )
                     .unwrap_or(Value::Null);
@@ -949,7 +949,7 @@ pub fn execute_zhs_login(
                             url: location.href || '',
                             host: location.hostname || '',
                             ready: document.readyState || '',
-                            hasNewControls: Boolean(document.querySelector('.login-tabs') && (document.querySelector('input[name="mobile"]') || document.querySelector('input[name="unid"]') || document.getElementById('tab-3'))),
+                            hasNewControls: Boolean(document.querySelector('.login-tabs') && (document.querySelector('input[name="username"]') || document.querySelector('input[name="mobile"]') || document.querySelector('input[name="unid"]') || document.getElementById('tab-3'))),
                             hasLegacyControls: Boolean(document.querySelector('#qSignin'))
                         }))()"#,
                     )

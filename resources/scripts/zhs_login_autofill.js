@@ -32,14 +32,57 @@ async (cfg) => {
     const checkTerms = () => {
         const cbs = Array.from(document.querySelectorAll('input.el-checkbox__original'));
         for (const cb of cbs) {
-            if (!cb.checked) cb.click();
+            if (!cb.checked) {
+                cb.click();
+                if (!cb.checked) {
+                    const label = cb.closest('label.el-checkbox, .el-checkbox');
+                    if (label) label.click();
+                }
+            }
         }
+    };
+    const isSchoolSelectInput = (el) => !el
+        || el.classList.contains('el-select__input')
+        || Boolean(el.closest('.el-select'));
+    const isStudentTabReady = (tab) => Boolean(
+        (tab && tab.classList.contains('is-active'))
+        || document.querySelector('.el-select__wrapper, .el-select, input[name="school"], input.el-select__input')
+    );
+    const findStudentIdInput = (tab) => {
+        const specificSelectors = [
+            'input[name="unid"]',
+            'input[placeholder*="学号"]',
+            'input[aria-label*="学号"]',
+        ];
+        for (const sel of specificSelectors) {
+            const match = Array.from(document.querySelectorAll(sel))
+                .find((el) => isVisible(el) && !isSchoolSelectInput(el) && (el.type || 'text').toLowerCase() !== 'password');
+            if (match) return match;
+        }
+        if (!isStudentTabReady(tab)) return null;
+        const fallbackSelectors = [
+            'input[name="username"]',
+            'input[autocomplete="username"]',
+            'input.el-input__inner:not([type="password"])',
+        ];
+        for (const sel of fallbackSelectors) {
+            const match = Array.from(document.querySelectorAll(sel)).find((el) => {
+                if (!isVisible(el) || isSchoolSelectInput(el)) return false;
+                const t = (el.type || 'text').toLowerCase();
+                if (t !== 'text' && t !== 'tel' && t !== 'number' && t !== 'search') return false;
+                const ph = (el.placeholder || '').trim();
+                if (ph.includes('手机号')) return false;
+                return true;
+            });
+            if (match) return match;
+        }
+        return null;
     };
     const findNewTab = (id, keywords) => {
         const byId = id ? document.getElementById(id) : null;
         if (byId && isVisible(byId)) return byId;
         return Array.from(document.querySelectorAll('.login-tabs .el-tabs__item, .el-tabs__item'))
-            .find((el) => isVisible(el) && keywords.some((k) => (el.innerText || '').trim().includes(k))) || null;
+            .find((el) => isVisible(el) && keywords.some((k) => (el.innerText || el.textContent || '').trim().includes(k))) || null;
     };
     const clickNewSubmit = async () => {
         const btn = await waitFor(() => {
@@ -67,19 +110,21 @@ async (cfg) => {
 
         if (cfg.mode === 'student') {
             const tab = findNewTab('tab-2', ['学号']);
-            if (tab) tab.click();
-            const unidEl = await waitFor(() => {
-                const el = document.querySelector('input[name="unid"]');
-                return isVisible(el) ? el : null;
-            }, 4000, 120);
+            if (tab && !tab.classList.contains('is-active')) {
+                tab.click();
+            }
+            const unidEl = await waitFor(() => findStudentIdInput(tab), 4000, 120);
 
             let schoolPicked = false;
             if (cfg.schoolName) {
-                const wrapper = document.querySelector('.el-select__wrapper, .el-select');
+                const wrapper = await waitFor(() => {
+                    const el = document.querySelector('.el-select__wrapper') || document.querySelector('.el-select');
+                    return isVisible(el) ? el : null;
+                }, 3000, 120);
                 if (wrapper) wrapper.click();
                 await sleep(200);
                 const schInput = await waitFor(() => {
-                    const el = document.querySelector('input.el-select__input');
+                    const el = document.querySelector('input.el-select__input, input[name="school"]');
                     return isVisible(el) ? el : null;
                 }, 3000, 120);
                 if (schInput) {
@@ -87,8 +132,8 @@ async (cfg) => {
                     const opt = await waitFor(() => {
                         const items = Array.from(document.querySelectorAll('.el-select-dropdown__item')).filter(isVisible);
                         if (!items.length) return null;
-                        return items.find((i) => (i.innerText || '').trim() === cfg.schoolName)
-                            || items.find((i) => (i.innerText || '').trim().includes(cfg.schoolName))
+                        return items.find((i) => (i.innerText || i.textContent || '').trim() === cfg.schoolName)
+                            || items.find((i) => (i.innerText || i.textContent || '').trim().includes(cfg.schoolName))
                             || items[0];
                     }, 5000, 180);
                     if (opt) {
@@ -99,7 +144,10 @@ async (cfg) => {
                 }
             }
 
-            const filledId = setInputEl(unidEl || document.querySelector('input[name="unid"]'), cfg.studentId);
+            const studentIdEl = findStudentIdInput(tab)
+                || (unidEl && unidEl.isConnected && isVisible(unidEl) ? unidEl : null)
+                || document.querySelector('input[name="unid"], input[placeholder*="学号"]');
+            const filledId = setInputEl(studentIdEl, cfg.studentId);
             const pwdEl = Array.from(document.querySelectorAll('input[type="password"]')).find(isVisible)
                 || document.querySelector('input[type="password"]');
             const filledPwd = setInputEl(pwdEl, cfg.password);
@@ -113,17 +161,17 @@ async (cfg) => {
         }
 
         // phone / account mode on new login page
-        const userSelector = 'input[name="username"], input[name="mobile"]';
+        const userSelector = 'input[name="username"], input[name="mobile"], input[autocomplete="username"], input[placeholder*="手机号"], input[placeholder*="用户名"]';
         const tab = findNewTab('tab-1.1', ['账号登录', '手机号']);
         if (tab && !tab.classList.contains('is-active')) {
             tab.click();
             await sleep(250);
         }
-        const mobileEl = await waitFor(() => (
-            Array.from(document.querySelectorAll(userSelector)).find(isVisible) || null
-        ), 4000, 120);
+        const findPhoneInput = () => Array.from(document.querySelectorAll(userSelector))
+            .find((el) => isVisible(el) && !isSchoolSelectInput(el) && (el.type || 'text').toLowerCase() !== 'password') || null;
+        const mobileEl = await waitFor(findPhoneInput, 4000, 120);
         const filledUser = setInputEl(
-            mobileEl || Array.from(document.querySelectorAll(userSelector)).find(isVisible) || document.querySelector(userSelector),
+            findPhoneInput() || (mobileEl && mobileEl.isConnected ? mobileEl : null) || document.querySelector(userSelector),
             cfg.username,
         );
         const pwdEl = Array.from(document.querySelectorAll('input[type="password"]')).find(isVisible)
