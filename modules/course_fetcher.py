@@ -43,6 +43,7 @@ _MAX_SHARE_PAGES = 50
 COURSE_HOST_LABELS = (
     ("ai-smart-course-student-pro.zhihuishu.com", "AI 智慧课"),
     ("wisdom-mooc.zhihuishu.com", "AI 慕课"),
+    ("fusioncourseh5.zhihuishu.com/stuStudy/aiStudy", "AI 知识点课"),
     ("fusioncourseh5.zhihuishu.com", "融合共享课"),
     ("studywisdomh5.zhihuishu.com", "翻转 / 智慧课"),
     ("hike.zhihuishu.com", "翻转 / 智慧课"),
@@ -117,6 +118,7 @@ _GENERIC_TITLES = frozenset(
         "翻转 / 智慧课",
         "校内学分课",
         "AI 慕课",
+        "AI 知识点课",
         "AI 智慧课",
         "智慧树课程",
         "进入学习",
@@ -217,8 +219,17 @@ def classify_course_url(url: str) -> str | None:
             and "/stu/courseinfo/studyresource" in (parsed.path or "").lower()
         ):
             return "翻转 / 智慧课"
-    for target_host, label in COURSE_HOST_LABELS:
-        if host == target_host or host.endswith("." + target_host):
+    path_lower = (parsed.path or "").lower()
+    for target, label in COURSE_HOST_LABELS:
+        if "/" in target:
+            target_host, target_path = target.split("/", 1)
+            target_host = target_host.lower()
+            target_path = "/" + target_path.lower()
+            if (host == target_host or host.endswith("." + target_host)) and (
+                path_lower == target_path or path_lower.startswith(target_path + "/")
+            ):
+                return label
+        elif host == target or host.endswith("." + target):
             return label
     return None
 

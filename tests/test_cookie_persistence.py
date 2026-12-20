@@ -292,5 +292,110 @@ class EnsureLoginCookieSafetyTests(unittest.IsolatedAsyncioTestCase):
         auto_login_mock.assert_awaited_once()
 
 
+class MainExitCookieGuardTests(unittest.IsolatedAsyncioTestCase):
+    async def _run_main_impl(self, *, login_succeeds: bool, final_url: str):
+        from types import SimpleNamespace
+
+        fake_page = mock.MagicMock()
+        fake_page.url = final_url
+        fake_page.is_closed = mock.Mock(return_value=False)
+        fake_context = mock.MagicMock()
+        fake_context.on = mock.Mock()
+        fake_context.remove_listener = mock.Mock()
+        fake_session = SimpleNamespace(
+            page=fake_page,
+            context=fake_context,
+            close=mock.AsyncMock(),
+        )
+
+        class _FakeKeeper:
+            def __init__(self, *_a, **_kw):
+                self.keep_alive = False
+
+            async def __aenter__(self):
+                return object()
+
+            async def __aexit__(self, *_a):
+                return False
+
+        cfg = SimpleNamespace(
+            enableAutoCaptcha=False,
+            attach_existing_chrome=False,
+            course_urls=[],
+            proxy="",
+            enableHideWindow=False,
+            enableZhidaoQuiz=False,
+            autoHideOnBlurSeconds=0,
+            quizOnlyMode=False,
+            reviewMode=False,
+            shutdownOnComplete=False,
+            limitMaxTime=0,
+        )
+        notifier = SimpleNamespace(
+            notify_finish=mock.AsyncMock(),
+            notify_error=mock.AsyncMock(),
+            notify_verify=mock.AsyncMock(),
+        )
+        ensure_login_mock = (
+            mock.AsyncMock(return_value=True)
+            if login_succeeds
+            else mock.AsyncMock(side_effect=RuntimeError("login aborted"))
+        )
+        persist_mock = mock.AsyncMock()
+        noop_bg = mock.AsyncMock()
+
+        with (
+            mock.patch.object(Autovisor, "PlaywrightKeeper", _FakeKeeper),
+            mock.patch.object(Autovisor, "load_cookies", return_value=None),
+            mock.patch.object(Autovisor, "remember_login_cookies"),
+            mock.patch.object(Autovisor, "maybe_qr_login", new=mock.AsyncMock(return_value=None)),
+            mock.patch.object(
+                Autovisor,
+                "create_browser_session",
+                new=mock.AsyncMock(return_value=fake_session),
+            ),
+            mock.patch.object(Autovisor, "ensure_login", new=ensure_login_mock),
+            mock.patch.object(Autovisor, "persist_login_cookies", new=persist_mock),
+            mock.patch.object(Autovisor, "wait_for_verify", new=noop_bg),
+            mock.patch.object(Autovisor, "video_optimize", new=noop_bg),
+            mock.patch.object(Autovisor, "skip_questions", new=noop_bg),
+            mock.patch.object(Autovisor, "play_video", new=noop_bg),
+            mock.patch.object(Autovisor, "dismiss_popups", new=noop_bg),
+            mock.patch.object(Autovisor, "periodic_cookie_sync", new=noop_bg),
+            mock.patch.object(Autovisor, "task_monitor", new=noop_bg),
+            mock.patch.object(Autovisor, "WindowHotkey") as hotkey_cls,
+        ):
+            hotkey_cls.return_value = SimpleNamespace(
+                register=mock.Mock(), unregister=mock.Mock()
+            )
+            if login_succeeds:
+                await Autovisor._main_impl(cfg, notifier)
+            else:
+                with self.assertRaises(RuntimeError):
+                    await Autovisor._main_impl(cfg, notifier)
+        return persist_mock
+
+    async def test_skips_persist_when_login_never_completed(self):
+        persist_mock = await self._run_main_impl(
+            login_succeeds=False,
+            final_url="https://onlineweb.zhihuishu.com/onlinestuh5",
+        )
+        persist_mock.assert_not_awaited()
+
+    async def test_skips_persist_when_exiting_on_login_page(self):
+        persist_mock = await self._run_main_impl(
+            login_succeeds=True,
+            final_url="https://login.zhihuishu.com/login?service=...",
+        )
+        persist_mock.assert_not_awaited()
+
+    async def test_persists_when_logged_in_and_not_on_login_page(self):
+        persist_mock = await self._run_main_impl(
+            login_succeeds=True,
+            final_url="https://fusioncourseh5.zhihuishu.com/stuStudy/aiStudy?recruitAndCourseId=1",
+        )
+        persist_mock.assert_awaited_once()
+
+
 if __name__ == "__main__":
     unittest.main()

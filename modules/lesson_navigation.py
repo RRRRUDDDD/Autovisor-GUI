@@ -58,6 +58,22 @@ FUSION_CATALOG = CatalogSelectors(
     click_target=".item-name",
 )
 
+AI_STUDY_CATALOG = CatalogSelectors(
+    name="ai_study",
+    # fusioncourseh5/stuStudy/aiStudy 新版 AI 知识点学习页:
+    # - 章节标题行带 forbidClick 且无 .resource-box, 不能点击;
+    # - 知识点行带 .resource-box, 选中后挂 activeNode, 全部必学资源完成后挂 .isFinish;
+    # - 进度条 [role='progressbar'][aria-valuenow] 为该知识点下必学资源的完成比例。
+    item="li.clearfix.video:not(.forbidClick):has(.resource-box)",
+    active="li.clearfix.video.activeNode",
+    finish=".isFinish",
+    title=".catalogue_title",
+    active_class="activeNode",
+    progress="[role='progressbar'][aria-valuenow]",
+    progress_attribute="aria-valuenow",
+    handles_ai_exercise=True,
+)
+
 MOOC_CATALOG = CatalogSelectors(
     name="wisdom-mooc",
     # 叶子课时才计入目录: 有 videoSmallLessons 的 .chapter-item 只是分组,
@@ -111,6 +127,7 @@ CATALOGS = (
     WISDOM_CATALOG,
     MOOC_CATALOG,
     FUSION_CATALOG,
+    AI_STUDY_CATALOG,
     HIKE_CATALOG,
     LEGACY_CATALOG,
 )
@@ -133,13 +150,16 @@ def has_class(class_attr: str | None, class_name: str) -> bool:
 
 
 def catalog_candidates(course_url: str) -> tuple[CatalogSelectors, ...]:
-    if "hike.zhihuishu.com" in course_url:
+    lower_url = course_url.lower()
+    if "hike.zhihuishu.com" in lower_url:
         return (HIKE_CATALOG,)
-    if "wisdom-mooc.zhihuishu.com" in course_url:
+    if "wisdom-mooc.zhihuishu.com" in lower_url:
         return (MOOC_CATALOG, FUSION_CATALOG)
-    if "fusioncourseh5" in course_url:
-        return (FUSION_CATALOG, WISDOM_CATALOG, LEGACY_CATALOG)
-    return (WISDOM_CATALOG, LEGACY_CATALOG, FUSION_CATALOG)
+    if "stustudy/aistudy" in lower_url:
+        return (AI_STUDY_CATALOG, FUSION_CATALOG, WISDOM_CATALOG, LEGACY_CATALOG)
+    if "fusioncourseh5" in lower_url:
+        return (FUSION_CATALOG, AI_STUDY_CATALOG, WISDOM_CATALOG, LEGACY_CATALOG)
+    return (WISDOM_CATALOG, AI_STUDY_CATALOG, LEGACY_CATALOG, FUSION_CATALOG)
 
 
 async def detect_catalog(
@@ -151,7 +171,7 @@ async def detect_catalog(
         await page.wait_for_selector(selector, state="attached", timeout=timeout_ms)
     except TimeoutError as exc:
         raise RuntimeError(
-            f"课程目录加载超时, 未识别到新版/旧版/翻转课/AI慕课目录(尝试的选择器: {selector})"
+            f"课程目录加载超时, 未识别到新版/旧版/翻转课/AI慕课/AI知识点学习页目录(尝试的选择器: {selector})"
         ) from exc
 
     for catalog in candidates:

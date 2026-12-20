@@ -20,6 +20,12 @@ class CourseFetcherTests(unittest.TestCase):
             "智慧共享课",
         )
         self.assertEqual(
+            classify_course_url(
+                "https://fusioncourseh5.zhihuishu.com/stuStudy/aiStudy?recruitAndCourseId=22"
+            ),
+            "AI 知识点课",
+        )
+        self.assertEqual(
             classify_course_url("https://fusioncourseh5.zhihuishu.com/stuStudy?recruitAndCourseId=2"),
             "融合共享课",
         )

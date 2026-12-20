@@ -1,14 +1,17 @@
 import asyncio
+import math
 import time
 from enum import Enum
 
 from playwright.async_api import Page, TimeoutError
 
+from modules.ai_study_adapter import dismiss_ai_study_popups, run_ai_study_lesson
 from modules.course_playback import elapsed_minutes, learn_lesson, review_lesson
 from modules.lesson_navigation import (
     CatalogSelectors,
     batch_catalog_status,
     detect_catalog,
+    lesson_is_active,
     lesson_progress,
     wait_for_lesson_active,
     active_lesson,
@@ -67,6 +70,59 @@ LESSON_CLICK_TIMEOUT_MS = 10_000
 # 目录节点在 detect_catalog 里刚确认过存在, 这里只做一次快速复核。
 CATALOG_ATTACH_TIMEOUT_MS = 5_000
 CATALOG_READY_TIMEOUT_MS = 20_000
+
+# 切换课时后等待旧视频切换源/重新加载的上限, 避免复用 <video> 时读到上一课残留的 duration。
+VIDEO_SWITCH_SETTLE_MS = 1_000
+VIDEO_SWITCH_TIMEOUT_S = 3.0
+
+
+async def _read_video_snapshot(page: Page) -> tuple[str, float] | None:
+    try:
+        snap = await page.evaluate(
+            """(selector) => {
+                const v = document.querySelector(selector);
+                if (!v) return null;
+                return { src: v.currentSrc || v.src || '', duration: v.duration };
+            }""",
+            COURSE_VIDEO_SELECTOR,
+        )
+    except Exception:
+        return None
+    if not isinstance(snap, dict):
+        return None
+    src = snap.get("src") or ""
+    duration = snap.get("duration")
+    parsed_duration = (
+        float(duration)
+        if not isinstance(duration, bool)
+        and isinstance(duration, (int, float))
+        and math.isfinite(duration)
+        else 0.0
+    )
+    return src, parsed_duration
+
+
+async def _wait_for_video_transition(
+    page: Page,
+    prev_video: tuple[str, float] | None,
+    timeout_s: float = VIDEO_SWITCH_TIMEOUT_S,
+) -> None:
+    if not prev_video:
+        return
+    prev_src, prev_duration = prev_video
+    if not prev_src and not prev_duration:
+        return
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline and not page.is_closed():
+        cur = await _read_video_snapshot(page)
+        if cur is None:
+            return
+        cur_src, cur_duration = cur
+        if (prev_src and cur_src != prev_src) or (
+            prev_duration > 0 and abs(cur_duration - prev_duration) > 0.5
+        ):
+            return
+        await asyncio.sleep(0.2)
 
 
 class CourseOutcome(Enum):
@@ -215,15 +271,31 @@ async def run_course(
             previous = await active_lesson(page, catalog)
             previous_key = await lesson_key(previous, catalog) if previous is not None else None
             requested_key = keys[index]
+            try:
+                was_active = bool(await lesson_is_active(lesson, catalog))
+            except Exception:
+                was_active = previous_key is not None and previous_key == requested_key
+            prev_video = None if was_active else await _read_video_snapshot(page)
             playback_enabled.clear()
             active = False
             for attempt in range(2):
                 try:
                     await dismiss_course_popups(page, max_rounds=3, settle_ms=200)
+                    if catalog.name == "ai_study":
+                        await dismiss_ai_study_popups(page, logger)
                     await click_lesson(lesson, catalog, LESSON_CLICK_TIMEOUT_MS)
                     active = await wait_for_lesson_active(lesson, catalog)
                 except TimeoutError:
-                    active = False
+                    if catalog.name == "ai_study" and await dismiss_ai_study_popups(
+                        page, logger
+                    ):
+                        try:
+                            await click_lesson(lesson, catalog, LESSON_CLICK_TIMEOUT_MS)
+                            active = await wait_for_lesson_active(lesson, catalog)
+                        except TimeoutError:
+                            active = False
+                    else:
+                        active = False
                 if active:
                     break
                 logger.event("课时激活超时", 课时=requested_key, 尝试=attempt + 1)
@@ -240,6 +312,8 @@ async def run_course(
                         await wait_until_verification_hidden(page)
                         paused_time += time.time() - wait_start
                     await dismiss_course_popups(page, max_rounds=2, settle_ms=200)
+                    if catalog.name == "ai_study":
+                        await dismiss_ai_study_popups(page, logger)
                     selected = await active_lesson(page, catalog)
                     if selected is not None:
                         selected_key = await lesson_key(selected, catalog)
@@ -254,6 +328,7 @@ async def run_course(
         else:
             lesson = adopted
             adopted = None
+            prev_video = None
             selected_key = await lesson_key(lesson, catalog)
             if selected_key not in keys:
                 continue
@@ -261,7 +336,8 @@ async def run_course(
 
         position = f"{index + 1}/{len(rows)}"
 
-        await page.wait_for_timeout(1000)
+        await page.wait_for_timeout(VIDEO_SWITCH_SETTLE_MS)
+        await _wait_for_video_transition(page, prev_video)
         title = await get_lesson_name(page, lesson, catalog)
         logger.info(f"{'正在学习' if learning else '正在复习'}:{title}")
         initial_progress = await lesson_progress(lesson, catalog)
@@ -275,17 +351,30 @@ async def run_course(
         )
         lesson_start = time.time()
         page.set_default_timeout(10000)
-        playback_enabled.set()
         try:
-            if learning:
-                added_pause, completed, reached_limit = await learn_lesson(
-                    page, start_time, paused_time, lesson, catalog, config, logger
+            if catalog.name == "ai_study":
+                added_pause, completed, reached_limit = await run_ai_study_lesson(
+                    page,
+                    start_time,
+                    paused_time,
+                    lesson,
+                    catalog,
+                    config,
+                    logger,
+                    playback_enabled,
+                    learning=learning,
                 )
             else:
-                added_pause, completed, reached_limit = await review_lesson(
-                    page, start_time, paused_time, config, logger,
-                    current_lesson=lesson, catalog=catalog,
-                )
+                playback_enabled.set()
+                if learning:
+                    added_pause, completed, reached_limit = await learn_lesson(
+                        page, start_time, paused_time, lesson, catalog, config, logger
+                    )
+                else:
+                    added_pause, completed, reached_limit = await review_lesson(
+                        page, start_time, paused_time, config, logger,
+                        current_lesson=lesson, catalog=catalog,
+                    )
         except LessonChanged as exc:
             paused_time += getattr(exc, "paused_time", 0.0)
             adopted = await active_lesson(page, catalog)
@@ -333,6 +422,8 @@ async def run_course(
                     wait_start = time.time()
                     await wait_until_verification_hidden(page)
                     paused_time += time.time() - wait_start
+                if catalog.name == "ai_study":
+                    await dismiss_ai_study_popups(page, logger)
                 selected = await active_lesson(page, catalog)
                 if selected is not None and has_valid_duration(await get_video_attr(page, "duration")):
                     adopted = selected

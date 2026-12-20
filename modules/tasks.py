@@ -461,6 +461,70 @@ async def skip_questions(
             interceptor.detach()
 
 
+async def _handle_topic_title_popup(
+    page: Page,
+    event_loop,
+    config,
+    interceptor,
+    *,
+    label: str = "新版课中弹题",
+) -> None:
+    """处理 `.topic-title` 课中弹题: 优先接口拦截答案, 再走智慧树 AI / 大模型, 失败回退手动."""
+    llm_answered = False
+    intercepted = False
+    try:
+        choices = await page.query_selector_all(".topic-item")
+        if len(choices) < 2:
+            choices = await page.query_selector_all(
+                "[class*=option], [class*=answer], .el-radio, .el-checkbox"
+            )
+        intercepted = await click_intercepted_answers(
+            page, interceptor, choices
+        )
+        if not intercepted:
+            answerer = None
+            if config is not None and getattr(config, "enableZhidaoQuiz", True):
+                from modules.quiz_page import make_zhidao_answerer
+
+                answerer = await make_zhidao_answerer(page, config)
+            try:
+                if answerer is not None:
+                    llm_answered = bool(
+                        await answer_with_llm(
+                            page, None, choices, answerer=answerer
+                        )
+                    )
+                else:
+                    llm_answered = bool(
+                        await answer_with_llm(page, None, choices)
+                    )
+            finally:
+                close_fn = getattr(answerer, "close", None)
+                if callable(close_fn):
+                    close_fn()
+    except Exception as exc:
+        logger.debug(f"{label}大模型作答未命中: {logger.summarize_exception(exc)}")
+    if intercepted:
+        logger.info(
+            f"检测到{label}, 已按接口返回答案选择选项, 等待弹题弹窗关闭...",
+            shift=True,
+        )
+        logger.event(label, 处理方式="接口答案拦截", 地址=page.url)
+    elif llm_answered:
+        logger.info(f"检测到{label}, 已由 AI 选择选项, 等待弹题弹窗关闭...", shift=True)
+        logger.event(label, 处理方式="AI作答", 地址=page.url)
+    else:
+        logger.warn(f"检测到{label}, 若未自动作答请在浏览器中手动处理.", shift=True)
+        logger.event(label, 处理方式="AI+手动兜底", 地址=page.url)
+        logger.event("人工介入", 状态="需要", 原因=f"检测到{label}, 若未自动作答请在浏览器中手动处理.")
+    while await has_visible_element(page, (".topic-title",)):
+        await asyncio.sleep(0.5)
+    logger.info(f"{label}弹窗已关闭, 继续学习.")
+    logger.event(label, 状态="已关闭")
+    logger.event("人工介入", 状态="已解除", 原因=f"{label}弹窗已关闭")
+    event_loop.set()
+
+
 async def _skip_questions_loop(
     page: Page,
     event_loop,
@@ -491,60 +555,19 @@ async def _skip_questions_loop(
                 await asyncio.sleep(2)
                 if not await has_visible_element(page, (".topic-title",)):
                     continue
-                # 优先接口拦截答案, 未命中再走智慧树 AI / 自定义大模型, 仍失败回退手动
-                llm_answered = False
-                intercepted = False
-                try:
-                    choices = await page.query_selector_all(".topic-item")
-                    if len(choices) < 2:
-                        choices = await page.query_selector_all(
-                            "[class*=option], [class*=answer], .el-radio, .el-checkbox"
-                        )
-                    intercepted = await click_intercepted_answers(
-                        page, interceptor, choices
+                await _handle_topic_title_popup(
+                    page, event_loop, config, interceptor, label="新版课中弹题"
+                )
+                continue
+            if "stustudy/aistudy" in page.url.lower():
+                await asyncio.sleep(2)
+                if await FusionAdapter.skip_blocking_quizzes(page, config=config):
+                    event_loop.set()
+                    continue
+                if await has_visible_element(page, (".topic-title",)):
+                    await _handle_topic_title_popup(
+                        page, event_loop, config, interceptor, label="AI知识点课中弹题"
                     )
-                    if not intercepted:
-                        answerer = None
-                        if config is not None and getattr(config, "enableZhidaoQuiz", True):
-                            from modules.quiz_page import make_zhidao_answerer
-
-                            answerer = await make_zhidao_answerer(page, config)
-                        try:
-                            if answerer is not None:
-                                llm_answered = bool(
-                                    await answer_with_llm(
-                                        page, None, choices, answerer=answerer
-                                    )
-                                )
-                            else:
-                                llm_answered = bool(
-                                    await answer_with_llm(page, None, choices)
-                                )
-                        finally:
-                            close_fn = getattr(answerer, "close", None)
-                            if callable(close_fn):
-                                close_fn()
-                except Exception as exc:
-                    logger.debug(f"新版弹题大模型作答未命中: {logger.summarize_exception(exc)}")
-                if intercepted:
-                    logger.info(
-                        "检测到新版课中弹题, 已按接口返回答案选择选项, 等待弹题弹窗关闭...",
-                        shift=True,
-                    )
-                    logger.event("新版课中弹题", 处理方式="接口答案拦截", 地址=page.url)
-                elif llm_answered:
-                    logger.info("检测到新版课中弹题, 已由 AI 选择选项, 等待弹题弹窗关闭...", shift=True)
-                    logger.event("新版课中弹题", 处理方式="AI作答", 地址=page.url)
-                else:
-                    logger.warn("检测到新版课中弹题, 若未自动作答请在浏览器中手动处理.", shift=True)
-                    logger.event("新版课中弹题", 处理方式="AI+手动兜底", 地址=page.url)
-                    logger.event("人工介入", 状态="需要", 原因="检测到新版课中弹题, 若未自动作答请在浏览器中手动处理.")
-                while await has_visible_element(page, (".topic-title",)):
-                    await asyncio.sleep(0.5)
-                logger.info("新版课中弹题弹窗已关闭, 继续学习.")
-                logger.event("新版课中弹题", 状态="已关闭")
-                logger.event("人工介入", 状态="已解除", 原因="新版课中弹题弹窗已关闭")
-                event_loop.set()
                 continue
             if "wisdom-mooc.zhihuishu.com" in page.url:
                 await asyncio.sleep(2)
@@ -669,6 +692,8 @@ async def _skip_questions_loop(
                 )
             else:
                 logger.log_exception("答题模块执行失败.", e)
+            if "stustudy/aistudy" in page.url.lower() or _is_hike_page(page):
+                continue
             if "fusioncourseh5" in page.url:
                 try:
                     not_finish_close = await page.query_selector(".el-dialog")
@@ -680,8 +705,6 @@ async def _skip_questions_loop(
                         "skip_questions:cleanup",
                         f"答题弹窗清理跳过: {logger.summarize_exception(cleanup_exc)}",
                     )
-            elif _is_hike_page(page):
-                continue
             else:
                 try:
                     not_finish_close = await page.query_selector(".el-message-box__headerbtn")

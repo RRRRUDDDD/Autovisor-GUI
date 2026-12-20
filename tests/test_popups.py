@@ -384,6 +384,42 @@ class PopupBrowserTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(learned, ["l2"])
         self.assertFalse(await self.page.locator("#remind-mask").is_visible())
 
+    async def test_never_dismisses_progress_submit_failure_refresh_popup(self):
+        """后台 dismiss_popups.js 不应误关「学习进度提交失败 / 点击刷新」弹窗，留给 ai_study_adapter 执行刷新。"""
+        await self.page.set_content(
+            """
+            <div class="el-dialog__wrapper wxtsPop" id="refresh-pop"
+                 style="position:fixed;inset:0;z-index:2005;display:flex;align-items:center;justify-content:center;">
+              <div class="el-dialog" style="width:420px;height:220px;background:#fff;padding:20px;">
+                <div class="el-dialog__header">
+                  <span class="el-dialog__title">温馨提示</span>
+                  <button class="el-dialog__headerbtn" id="close-x">×</button>
+                </div>
+                <div class="el-dialog__body">
+                  因网络连接问题，导致学习进度提交失败，请刷新页面后再学习。
+                </div>
+                <div class="el-dialog__footer">
+                  <button class="btn primary" id="btn-refresh">点击刷新</button>
+                </div>
+              </div>
+            </div>
+            <script>
+              window.__clicked = [];
+              document.getElementById('close-x').onclick = () => {
+                window.__clicked.push('close');
+                document.getElementById('refresh-pop').style.display = 'none';
+              };
+              document.getElementById('btn-refresh').onclick = () => {
+                window.__clicked.push('refresh');
+              };
+            </script>
+            """
+        )
+        closed = await dismiss_course_popups(self.page, settle_ms=30)
+        self.assertEqual(closed, [])
+        self.assertEqual(await self.page.evaluate("window.__clicked"), [])
+        self.assertTrue(await self.page.locator("#refresh-pop").is_visible())
+
 
 if __name__ == "__main__":
     unittest.main()

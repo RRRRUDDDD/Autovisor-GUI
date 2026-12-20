@@ -4,7 +4,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from modules.course_playback import learn_lesson, review_lesson
-from modules.lesson_navigation import HIKE_CATALOG, WISDOM_CATALOG, lesson_progress
+from modules.lesson_navigation import (
+    CatalogSelectors,
+    HIKE_CATALOG,
+    WISDOM_CATALOG,
+    lesson_progress,
+)
 from modules.quiz_dom import TargetClosedError
 from modules.tasks import video_optimize
 
@@ -85,6 +90,13 @@ class CoursePlaybackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, (7.5, False, False))
 
     async def test_review_lesson_reports_video_percentage_when_time_limit_is_zero(self):
+        time_values = iter([100.0, 200.0])
+
+        async def fake_video_attr(_page, attr):
+            if attr == "duration":
+                return 200.0
+            return next(time_values)
+
         with (
             patch(
                 "modules.course_playback._wait_for_duration",
@@ -105,7 +117,7 @@ class CoursePlaybackTests(unittest.IsolatedAsyncioTestCase):
             patch(
                 "modules.course_playback.get_video_attr",
                 new_callable=AsyncMock,
-                side_effect=[100.0, 200.0],
+                side_effect=fake_video_attr,
             ),
             patch("modules.course_playback.asyncio.sleep", new_callable=AsyncMock),
             patch("modules.course_playback.show_course_progress") as show_progress,
@@ -134,6 +146,13 @@ class CoursePlaybackTests(unittest.IsolatedAsyncioTestCase):
             is_closed=lambda: False,
         )
         logger = _Logger()
+        time_values = iter([924.0])
+
+        async def fake_video_attr(_page, attr):
+            if attr == "duration":
+                return 924.0
+            return next(time_values)
+
         with (
             patch(
                 "modules.course_playback._wait_for_duration",
@@ -172,7 +191,7 @@ class CoursePlaybackTests(unittest.IsolatedAsyncioTestCase):
             patch(
                 "modules.course_playback.get_video_attr",
                 new_callable=AsyncMock,
-                side_effect=[924.0],
+                side_effect=fake_video_attr,
             ),
             patch("modules.course_playback.asyncio.sleep", new_callable=AsyncMock),
             patch("modules.course_playback.show_course_progress") as show_progress,
@@ -250,6 +269,169 @@ class CoursePlaybackTests(unittest.IsolatedAsyncioTestCase):
         run_on_mock.assert_not_awaited()
         info_messages = [call.args[0] for call in mock_logger.info.call_args_list]
         self.assertTrue(any("1->1.5(翻转/智慧课原生最高 1.5x)" in m for m in info_messages))
+
+    async def test_learn_lesson_refreshes_stale_duration_and_completes(self):
+        page = SimpleNamespace(
+            evaluate=AsyncMock(),
+            wait_for_timeout=AsyncMock(),
+            is_closed=lambda: False,
+        )
+        with (
+            patch(
+                "modules.course_playback._wait_for_duration",
+                new_callable=AsyncMock,
+                return_value=(1055.4, 0.0),
+            ),
+            patch(
+                "modules.course_playback.lesson_key",
+                new_callable=AsyncMock,
+                return_value="k1",
+            ),
+            patch(
+                "modules.course_playback.ensure_lesson_unchanged",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "modules.course_playback.has_visible_verification",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            patch(
+                "modules.course_playback.has_visible_element",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            patch(
+                "modules.course_playback.lesson_progress",
+                new_callable=AsyncMock,
+                side_effect=[99, 100],
+            ) as prog_mock,
+            patch(
+                "modules.course_playback.get_video_attr",
+                new_callable=AsyncMock,
+                side_effect=[960.2, 960.0],
+            ),
+            patch("modules.course_playback.show_course_progress"),
+        ):
+            _paused, completed, reached_limit = await learn_lesson(
+                page, 10**12, 0, object(), WISDOM_CATALOG, _Config(), _Logger()
+            )
+
+        self.assertTrue(completed)
+        self.assertFalse(reached_limit)
+        self.assertEqual(prog_mock.await_count, 2)
+
+    async def test_review_lesson_refreshes_stale_duration_before_end_check(self):
+        page = SimpleNamespace(
+            evaluate=AsyncMock(),
+            wait_for_timeout=AsyncMock(),
+            is_closed=lambda: False,
+        )
+        with (
+            patch(
+                "modules.course_playback._wait_for_duration",
+                new_callable=AsyncMock,
+                return_value=(1055.4, 0.0),
+            ),
+            patch("modules.course_playback.run_on", new_callable=AsyncMock),
+            patch(
+                "modules.course_playback.has_visible_verification",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            patch(
+                "modules.course_playback.has_visible_element",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            patch(
+                "modules.course_playback.get_video_attr",
+                new_callable=AsyncMock,
+                side_effect=[960.2, 960.0, 960.2, 960.0],
+            ) as attr_mock,
+            patch("modules.course_playback.show_course_progress"),
+            patch("modules.course_playback.asyncio.sleep", new_callable=AsyncMock),
+        ):
+            _paused, completed, reached_limit = await review_lesson(
+                page, 10**12, 0, _Config(), _Logger()
+            )
+
+        self.assertTrue(completed)
+        self.assertFalse(reached_limit)
+        # 第一轮 duration 变化不误判结束，第二轮 duration 稳定后判结束
+        self.assertEqual(attr_mock.await_count, 4)
+
+    async def test_learn_lesson_falls_back_to_video_percentage_when_catalog_has_no_progress(
+        self,
+    ):
+        no_progress_catalog = CatalogSelectors(
+            name="no_prog",
+            item=".item",
+            active=".item.active",
+            finish=".done",
+            title=".title",
+            active_class="active",
+            progress=None,
+        )
+        page = SimpleNamespace(
+            evaluate=AsyncMock(),
+            wait_for_timeout=AsyncMock(),
+            is_closed=lambda: False,
+        )
+
+        async def fake_video_attr(_page, attr):
+            return 200.0 if attr == "duration" else 50.0
+
+        with (
+            patch(
+                "modules.course_playback._wait_for_duration",
+                new_callable=AsyncMock,
+                return_value=(200.0, 0.0),
+            ),
+            patch(
+                "modules.course_playback.lesson_key",
+                new_callable=AsyncMock,
+                return_value="k1",
+            ),
+            patch(
+                "modules.course_playback.ensure_lesson_unchanged",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "modules.course_playback.has_visible_verification",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            patch(
+                "modules.course_playback.has_visible_element",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            patch(
+                "modules.course_playback.lesson_progress",
+                new_callable=AsyncMock,
+                side_effect=[0, 100],
+            ),
+            patch(
+                "modules.course_playback.wait_for_lesson_completion",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "modules.course_playback.get_video_attr",
+                new_callable=AsyncMock,
+                side_effect=fake_video_attr,
+            ),
+            patch("modules.course_playback.asyncio.sleep", new_callable=AsyncMock),
+            patch("modules.course_playback.show_course_progress") as show_progress,
+        ):
+            _paused, completed, reached_limit = await learn_lesson(
+                page, 10**12, 0, object(), no_progress_catalog, _Config(), _Logger()
+            )
+
+        self.assertTrue(completed)
+        self.assertFalse(reached_limit)
+        show_progress.assert_called_once_with(desc="视频播放进度:", cur_time="25%")
 
 
 if __name__ == "__main__":

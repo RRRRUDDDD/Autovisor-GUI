@@ -68,6 +68,7 @@ from modules.hike_navigation import (
 )
 from modules.exam_ctx import AiFormalExamCtx, ExamApi, ExamRunner  # noqa: F401
 from modules.logger import Logger
+from modules.login import is_login_page
 from modules.notifier import Notifier
 from modules.popups import dismiss_popups
 from modules.quiz_dom import TargetClosedError
@@ -296,6 +297,7 @@ async def _main_impl(
         monitor_task = None
         page = None
         context = None
+        logged_in = False
         quiz_tasks: set[asyncio.Task] = set()
         _on_new_page = None
         keep_browser = False
@@ -327,6 +329,7 @@ async def _main_impl(
                 quiz_capture_status += " ; 图片题=未配置视觉模型"
             logger.event("测验页面捕获", 状态=quiz_capture_status)
             login_by_cookie = await ensure_login(context, page, cookies, config, modules, ctx=ctx)
+            logged_in = True
 
             logger.context(登录方式="Cookie" if login_by_cookie else "账号")
             if should_hide_window(config):
@@ -691,7 +694,13 @@ async def _main_impl(
                     clear_active_page(page)
                 except Exception:
                     pass
-            if context is not None:
+            if (
+                context is not None
+                and logged_in
+                and page is not None
+                and not page.is_closed()
+                and not is_login_page(str(getattr(page, "url", "") or ""))
+            ):
                 try:
                     await persist_login_cookies(context, ctx=ctx)
                 except Exception as exc:

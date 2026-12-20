@@ -24,6 +24,13 @@ class PlaybackRecoveryTests(unittest.IsolatedAsyncioTestCase):
         clock = Clock()
         page = SimpleNamespace(wait_for_timeout=AsyncMock(), evaluate=AsyncMock())
         logger = Mock()
+        time_iter = iter(times)
+
+        async def fake_video_attr(_page, attr):
+            if attr == "duration":
+                return 534.8
+            return next(time_iter)
+
         with ExitStack() as stack:
             for name, replacement in {
                 '_wait_for_duration': AsyncMock(return_value=(534.8, 0)),
@@ -31,7 +38,7 @@ class PlaybackRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 'ensure_lesson_unchanged': AsyncMock(),
                 'has_visible_verification': AsyncMock(return_value=False),
                 'has_visible_element': AsyncMock(return_value=False),
-                'get_video_attr': AsyncMock(side_effect=times),
+                'get_video_attr': AsyncMock(side_effect=fake_video_attr),
                 'lesson_progress': AsyncMock(side_effect=progresses),
                 'wait_for_lesson_completion': AsyncMock(return_value=True),
                 'show_course_progress': Mock(),

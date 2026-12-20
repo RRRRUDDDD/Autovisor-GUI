@@ -1,6 +1,7 @@
 import unittest
 
 from modules.lesson_navigation import (
+    AI_STUDY_CATALOG,
     FUSION_CATALOG,
     HIKE_CATALOG,
     MOOC_CATALOG,
@@ -78,6 +79,42 @@ class LessonNavigationTests(unittest.TestCase):
     def test_active_class_is_token_aware(self):
         self.assertTrue(has_class("child-info current cur hasvideo", "current"))
         self.assertFalse(has_class("child-info current-next", "current"))
+
+    def test_ai_study_catalog_selectors_and_url_priority(self):
+        self.assertEqual(AI_STUDY_CATALOG.name, "ai_study")
+        self.assertEqual(
+            AI_STUDY_CATALOG.item,
+            "li.clearfix.video:not(.forbidClick):has(.resource-box)",
+        )
+        self.assertEqual(AI_STUDY_CATALOG.active, "li.clearfix.video.activeNode")
+        self.assertEqual(AI_STUDY_CATALOG.finish, ".isFinish")
+        self.assertEqual(AI_STUDY_CATALOG.title, ".catalogue_title")
+        self.assertEqual(AI_STUDY_CATALOG.active_class, "activeNode")
+        self.assertEqual(
+            AI_STUDY_CATALOG.progress, "[role='progressbar'][aria-valuenow]"
+        )
+        self.assertEqual(AI_STUDY_CATALOG.progress_attribute, "aria-valuenow")
+        self.assertTrue(AI_STUDY_CATALOG.handles_ai_exercise)
+
+        ai_candidates = catalog_candidates(
+            "https://fusioncourseh5.zhihuishu.com/stuStudy/aiStudy?recruitAndCourseId=abc"
+        )
+        self.assertIs(ai_candidates[0], AI_STUDY_CATALOG)
+        self.assertIs(ai_candidates[1], FUSION_CATALOG)
+
+        # URL 匹配大小写不敏感
+        self.assertIs(
+            catalog_candidates(
+                "https://fusioncourseh5.zhihuishu.com/STUSTUDY/AISTUDY?recruitAndCourseId=abc"
+            )[0],
+            AI_STUDY_CATALOG,
+        )
+        # 普通 fusioncourseh5 仍优先 FUSION_CATALOG，AI_STUDY_CATALOG 作为次优候选
+        fusion_candidates = catalog_candidates(
+            "https://fusioncourseh5.zhihuishu.com/stuStudy?recruitAndCourseId=abc"
+        )
+        self.assertIs(fusion_candidates[0], FUSION_CATALOG)
+        self.assertIs(fusion_candidates[1], AI_STUDY_CATALOG)
 
 
 if __name__ == "__main__":

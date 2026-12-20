@@ -4,8 +4,13 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from playwright.async_api import TimeoutError
 
-from modules.course_runner import CourseOutcome, run_course
-from modules.lesson_navigation import LEGACY_CATALOG
+from modules.course_runner import (
+    CourseOutcome,
+    _read_video_snapshot,
+    _wait_for_video_transition,
+    run_course,
+)
+from modules.lesson_navigation import AI_STUDY_CATALOG, LEGACY_CATALOG
 
 
 class CourseRunnerTests(unittest.IsolatedAsyncioTestCase):
@@ -246,3 +251,142 @@ class CourseRunnerTests(unittest.IsolatedAsyncioTestCase):
             [('[0,"id-1","第一节"]', 100), ('[1,"id-2","第二节"]', 42)],
         )
         locator.evaluate_all.assert_awaited_once()
+
+    async def test_video_transition_waits_until_src_or_duration_changes(self):
+        page = Mock()
+        page.is_closed = Mock(return_value=False)
+        snapshots = [
+            ("https://v/old.mp4", 100.0),
+            ("https://v/old.mp4", 100.0),
+            ("https://v/new.mp4", 100.0),
+        ]
+        with (
+            patch(
+                "modules.course_runner._read_video_snapshot",
+                AsyncMock(side_effect=snapshots),
+            ) as read_snap,
+            patch("modules.course_runner.asyncio.sleep", AsyncMock()),
+        ):
+            await _wait_for_video_transition(page, ("https://v/old.mp4", 100.0), timeout_s=3.0)
+        self.assertEqual(read_snap.await_count, 3)
+
+    async def test_video_transition_handles_duration_change_and_timeout_gracefully(self):
+        page = Mock()
+        page.is_closed = Mock(return_value=False)
+        # duration 变化应立即返回
+        with (
+            patch(
+                "modules.course_runner._read_video_snapshot",
+                AsyncMock(side_effect=[("https://v/same.mp4", 100.0), ("https://v/same.mp4", 120.0)]),
+            ) as read_snap,
+            patch("modules.course_runner.asyncio.sleep", AsyncMock()),
+        ):
+            await _wait_for_video_transition(page, ("https://v/same.mp4", 100.0), timeout_s=3.0)
+        self.assertEqual(read_snap.await_count, 2)
+
+        # 超时时平滑结束不报错
+        clock = {"now": 0.0}
+
+        def read_clock():
+            return clock["now"]
+
+        async def advance(_s):
+            clock["now"] += 1.0
+
+        with (
+            patch(
+                "modules.course_runner._read_video_snapshot",
+                AsyncMock(return_value=("https://v/same.mp4", 100.0)),
+            ),
+            patch("modules.course_runner.time.monotonic", side_effect=read_clock),
+            patch("modules.course_runner.asyncio.sleep", side_effect=advance),
+        ):
+            await _wait_for_video_transition(page, ("https://v/same.mp4", 100.0), timeout_s=1.5)
+
+    async def test_read_video_snapshot_handles_non_finite_duration(self):
+        page = Mock()
+        page.evaluate = AsyncMock(return_value={"src": "https://v/1.mp4", "duration": float("nan")})
+        snap = await _read_video_snapshot(page)
+        self.assertEqual(snap, ("https://v/1.mp4", 0.0))
+
+    async def test_active_lesson_skips_video_snapshot_and_transition_wait(self):
+        page = Mock()
+        page.is_closed = Mock(return_value=False)
+        page.wait_for_selector = AsyncMock()
+        page.wait_for_timeout = AsyncMock()
+        lesson = Mock(key="active_one", click=AsyncMock())
+        done = False
+
+        async def progress(_row, _cat):
+            return 100 if done else 50
+
+        async def learn(*_args, **_kwargs):
+            nonlocal done
+            done = True
+            return (0, True, False)
+
+        with (
+            patch("modules.course_runner.get_filtered_class", AsyncMock(return_value=[lesson])),
+            patch("modules.course_runner.lesson_progress", side_effect=progress),
+            patch("modules.course_runner.lesson_key", AsyncMock(return_value="active_one")),
+            patch("modules.course_runner.active_lesson", AsyncMock(return_value=lesson)),
+            patch("modules.course_runner.lesson_is_active", AsyncMock(return_value=True)),
+            patch(
+                "modules.course_runner._read_video_snapshot",
+                AsyncMock(return_value=("old.mp4", 100.0)),
+            ) as snap_mock,
+            patch("modules.course_runner._wait_for_video_transition", AsyncMock()) as wait_trans,
+            patch("modules.course_runner.get_lesson_name", AsyncMock(return_value="Active")),
+            patch("modules.course_runner.wait_for_lesson_active", AsyncMock(return_value=True)),
+            patch("modules.course_runner.learn_lesson", AsyncMock(side_effect=learn)),
+        ):
+            result = await run_course(
+                page, LEGACY_CATALOG, Mock(limitMaxTime=0), Mock(), asyncio.Event()
+            )
+
+        self.assertIs(result, CourseOutcome.COMPLETED)
+        snap_mock.assert_not_awaited()
+        wait_trans.assert_awaited_once_with(page, None)
+
+    async def test_ai_study_catalog_dispatches_to_run_ai_study_lesson_and_dismisses_popups(self):
+        page = Mock()
+        page.is_closed = Mock(return_value=False)
+        page.wait_for_selector = AsyncMock()
+        page.wait_for_timeout = AsyncMock()
+        lesson = Mock(key="kp1", click=AsyncMock())
+        done = False
+        gate = asyncio.Event()
+
+        async def progress(_row, _cat):
+            return 100 if done else 0
+
+        async def fake_ai_study(pg, st, pb, les, cat, cfg, log, playback_ev, learning=True):
+            nonlocal done
+            # playback_enabled 应由 run_ai_study_lesson 内部管理，入口处未预先 set
+            self.assertFalse(playback_ev.is_set())
+            self.assertTrue(learning)
+            done = True
+            return (0.0, True, False)
+
+        with (
+            patch("modules.course_runner.get_filtered_class", AsyncMock(return_value=[lesson])),
+            patch("modules.course_runner.lesson_progress", side_effect=progress),
+            patch("modules.course_runner.lesson_key", AsyncMock(return_value="kp1")),
+            patch("modules.course_runner.active_lesson", AsyncMock(return_value=None)),
+            patch("modules.course_runner.lesson_is_active", AsyncMock(return_value=False)),
+            patch("modules.course_runner._read_video_snapshot", AsyncMock(return_value=None)),
+            patch("modules.course_runner.dismiss_course_popups", AsyncMock(return_value=[])),
+            patch("modules.course_runner.dismiss_ai_study_popups", AsyncMock(return_value=False)) as dismiss_ai,
+            patch("modules.course_runner.get_lesson_name", AsyncMock(return_value="知识点1")),
+            patch("modules.course_runner.wait_for_lesson_active", AsyncMock(return_value=True)),
+            patch("modules.course_runner.run_ai_study_lesson", AsyncMock(side_effect=fake_ai_study)) as ai_mock,
+            patch("modules.course_runner.learn_lesson", AsyncMock()) as learn_mock,
+        ):
+            result = await run_course(
+                page, AI_STUDY_CATALOG, Mock(limitMaxTime=0, reviewMode=False), Mock(), gate
+            )
+
+        self.assertIs(result, CourseOutcome.COMPLETED)
+        dismiss_ai.assert_awaited()
+        ai_mock.assert_awaited_once()
+        learn_mock.assert_not_awaited()
