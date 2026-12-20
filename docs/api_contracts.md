@@ -97,11 +97,14 @@
 | --- | --- |
 | `taurusExam/gateway/t/v1/student/getStudentFinalExam` | `{courseId: int, recruitId: str, flag: 1\|0}`；仅以 `studentStartTime` 非空或 `state == 2` 判定已开考（不得把 `progressType == 2` 当已开考） |
 | `taurusExam/gateway/t/v1/student/doExam` | `{recruitId, examId, studentExamId, schoolId, courseId, deviceId: ""}`；与 `doHomework` 一致，风控触发时返回 `status: "200"` + `code: "-12"`（`zhidao_exam` 策略先抛 `CaptchaRequiredError`） |
-| `taurusExam/gateway/t/v1/answer/submit` | `{recruitId, courseId, examId, stuExamId, achieveCount: "5"}`；`rt.statu == "1"` 判成功 |
-| `studentExam/gateway/t/v1/answer/getSaveAnswerLockResult` | `{examId: str, recruitId: str}`；`rt.state == 1` 表示已锁定，跳过避免冲突 |
+| `taurusExam/gateway/t/v1/answer/submit` | `{recruitId, courseId, examId, stuExamId, achieveCount: "5"}`；`rt.statu == "1"` 判成功；`achieveCount` 按顶层题组计（阅读理解复合题 5 个子题计 1 组） |
+| `studentExam/gateway/t/v1/answer/getSaveAnswerLockResult` | `{examId: str, recruitId: str}`；`rt.state == 1` 表示已开考/进行中（站点会继续走验证码/人脸/定位流程），**不是**“另一端作答或已交卷”；旧 `ZhidaoExamWorker` 默认 `allow_locked_exam=False` 仍跳过，GUI 正式考试阶段传 `allow_locked_exam=True` 并在人工验证后接管 |
 | `studentExam/gateway/t/v1/exam/getLoginSchoolInfo` | `{}`；取 `rt.schoolId`，为 `null` 时按空串处理 |
-| `studentExam/gateway/t/v1/answer/saveStudentAnswer` | 与作业相同，元素 `examType = 1`，表单额外附带明文 `source=1` |
+| `studentExam/gateway/t/v1/answer/saveStudentAnswer` | 与作业相同，元素 `examType = 1`，表单额外附带明文 `source=1`；成功以 `rt.statu == "1"` 为准（`-10` 需人机验证、`-20` 作答禁用） |
+| `studentExam/gateway/t/v1/answer/getStuAnswerInfoNew` | `{recruitId, examId, stuExamId, schoolId, courseId, questionIds: "eid1,eid2,..."}`；`rt = {eid: {answer: "选项id"}}`，用于断点续答，避免重复作答/覆盖已保存答案 |
 | `studentExam/gateway/t/v1/answer/validateSlideToken` | 复用作业风控解锁接口，`chapterId = examId`、`checkType = 1` |
+
+**复合题（`questionChildrens`）**：正式考试中的阅读理解/完形填空顶层题 `questionType.id = 9`、`questionOptions = null`，可作答子题在 `questionChildrens[]` 中（各自有 `eid`/`questionOptions`）。`extract_exam_questions` 会展开子题、把材料文本拼入子题 `content`，并写入 `group_eid`（顶层题 `eid`）；保存答案用子题 `eid`，交卷/进度按 `group_eid` 去重组数。
 
 ### 4.3 AI 智慧课（掌握度、资源完成、综合考试与官方解析）
 

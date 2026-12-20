@@ -56,7 +56,7 @@ async (cfg) => {
     };
 
     const isNewLogin = location.hostname.includes('login.zhihuishu.com')
-        || Boolean(document.querySelector('.login-tabs, .btn-block__grandient_login, input[name="mobile"], input[name="unid"]'));
+        || Boolean(document.querySelector('.login-tabs, .btn-block__grandient_login, input[name="username"], input[name="mobile"], input[name="unid"]'));
 
     if (isNewLogin) {
         if (cfg.mode === 'qrcode') {
@@ -113,16 +113,19 @@ async (cfg) => {
         }
 
         // phone / account mode on new login page
+        const userSelector = 'input[name="username"], input[name="mobile"]';
         const tab = findNewTab('tab-1.1', ['账号登录', '手机号']);
         if (tab && !tab.classList.contains('is-active')) {
             tab.click();
             await sleep(250);
         }
-        const mobileEl = await waitFor(() => {
-            const el = document.querySelector('input[name="mobile"]');
-            return isVisible(el) ? el : null;
-        }, 4000, 120);
-        const filledUser = setInputEl(mobileEl || document.querySelector('input[name="mobile"]'), cfg.username);
+        const mobileEl = await waitFor(() => (
+            Array.from(document.querySelectorAll(userSelector)).find(isVisible) || null
+        ), 4000, 120);
+        const filledUser = setInputEl(
+            mobileEl || Array.from(document.querySelectorAll(userSelector)).find(isVisible) || document.querySelector(userSelector),
+            cfg.username,
+        );
         const pwdEl = Array.from(document.querySelectorAll('input[type="password"]')).find(isVisible)
             || document.querySelector('input[type="password"]');
         const filledPwd = setInputEl(pwdEl, cfg.password);

@@ -1150,7 +1150,10 @@ class Phase2TaskCancellationTests(unittest.TestCase):
             ex_api = mock.MagicMock()
             ex_api.get_save_answer_lock_result.return_value = {"rt": {"lockState": 0}}
             ex_api.do_exam.return_value = hw_api.do_homework.return_value
-            ex_api.save_student_answer.side_effect = lambda **kwargs: (ex_ev.set(), {"status": 1})[1]
+            ex_api.save_student_answer.side_effect = lambda **kwargs: (
+                ex_ev.set(),
+                {"status": "200", "rt": {"statu": "1"}},
+            )[1]
             ex_worker = ZhidaoExamWorker(
                 ex_api,
                 course_id="c1",

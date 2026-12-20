@@ -153,11 +153,24 @@ def extract_caslogc_info(cookies) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+_CAS_AUTH_COOKIES = frozenset({"CASTGC", "CASPRIVACY"})
+_EMPTY_COOKIE_LITERALS = frozenset({"", '""', "''", "null", '"null"', "'null'"})
+
+
+def _is_empty_cas_cookie(name, value) -> bool:
+    if str(name or "").strip().upper() not in _CAS_AUTH_COOKIES:
+        return False
+    text = str("" if value is None else value).strip()
+    return text.lower() in _EMPTY_COOKIE_LITERALS
+
+
 def set_cookie_dict(cookie_jar, cookie: dict) -> None:
     """将 Playwright 风格 Cookie 字典写入 CookieJar, 完整保留 domain/path/expires/secure/httpOnly."""
     name = cookie.get("name")
     value = cookie.get("value")
     if not name or value is None:
+        return
+    if _is_empty_cas_cookie(name, value):
         return
     kwargs: dict = {
         "secure": bool(cookie.get("secure", False)),

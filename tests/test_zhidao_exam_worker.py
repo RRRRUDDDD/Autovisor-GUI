@@ -71,7 +71,7 @@ class FakeExamApi:
 
     def save_student_answer(self, **kwargs):
         self.saved.append(kwargs)
-        return {"status": "200", "rt": {}}
+        return {"status": "200", "rt": {"statu": "1"}}
 
     def submit(self, **kwargs):
         self.submit_calls.append(kwargs)

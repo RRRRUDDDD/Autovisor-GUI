@@ -27,6 +27,7 @@ SUBMIT_EXAM = f"{EXAM_BASE}/answer/submit"
 
 GET_SAVE_ANSWER_LOCK_RESULT = f"{HOMEWORK_BASE}/answer/getSaveAnswerLockResult"
 GET_LOGIN_SCHOOL_INFO = f"{HOMEWORK_BASE}/exam/getLoginSchoolInfo"
+GET_STU_ANSWER_INFO_NEW = f"{HOMEWORK_BASE}/answer/getStuAnswerInfoNew"
 
 
 def _text(value) -> str:
@@ -151,6 +152,30 @@ class ZhidaoExamApi:
     def get_login_school_info(self) -> dict:
         return self._homework_call(GET_LOGIN_SCHOOL_INFO, {})
 
+    def get_stu_answer_info(
+        self,
+        *,
+        recruit_id,
+        exam_id,
+        student_exam_id,
+        school_id="",
+        course_id="",
+        question_ids=(),
+    ) -> dict:
+        return self._homework_call(
+            GET_STU_ANSWER_INFO_NEW,
+            {
+                "recruitId": str(recruit_id),
+                "examId": str(exam_id),
+                "stuExamId": str(student_exam_id),
+                "schoolId": str(school_id or ""),
+                "courseId": str(course_id),
+                "questionIds": ",".join(
+                    str(item) for item in question_ids if str(item).strip()
+                ),
+            },
+        )
+
     def do_exam(
         self,
         *,
@@ -254,6 +279,7 @@ __all__ = [
     "SUBMIT_EXAM",
     "GET_SAVE_ANSWER_LOCK_RESULT",
     "GET_LOGIN_SCHOOL_INFO",
+    "GET_STU_ANSWER_INFO_NEW",
     "VALIDATE_SLIDE_TOKEN",
     "ZhidaoExamApi",
     "extract_exam_questions",

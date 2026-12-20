@@ -552,6 +552,14 @@ class TaskManager:
             and not self._loop.is_closed()
         ):
             async def _cancel_remaining():
+                try:
+                    import Autovisor
+
+                    await asyncio.wait_for(
+                        Autovisor.close_retained_browser(), timeout=5.0
+                    )
+                except Exception:
+                    pass
                 current = asyncio.current_task()
                 pending = [
                     t for t in asyncio.all_tasks() if t is not current and not t.done()
@@ -563,7 +571,7 @@ class TaskManager:
 
             try:
                 cancel_fut = asyncio.run_coroutine_threadsafe(_cancel_remaining(), self._loop)
-                cancel_fut.result(timeout=2.0)
+                cancel_fut.result(timeout=7.0)
             except Exception:
                 pass
             try:
@@ -636,6 +644,10 @@ class TaskManager:
             self._active_task = asyncio.current_task()
             self._active_logger = logger
         Autovisor.logger = logger
+        try:
+            await Autovisor.close_retained_browser()
+        except Exception:
+            pass
 
         exit_code = 0
         error_msg = ""
@@ -718,6 +730,7 @@ class TaskManager:
                     logger.error("未检测到有效课程链接，请先勾选或添加课程！")
                     exit_code = 2
                 else:
+                    setattr(config, "_keep_browser_on_exam_attention", True)
                     ok = await Autovisor.main(config)
                     exit_code = 0 if ok else 1
             if exit_code == 0:
@@ -739,6 +752,35 @@ class TaskManager:
                 if is_current_run and self._active_logger is logger:
                     self._active_logger = None
             if is_current_run:
+                with self._lock:
+                    pre_cancelled = self._cancel_requested or exit_code == -1
+                    pre_terminal = (
+                        "cancelled"
+                        if pre_cancelled
+                        else (
+                            "time_limit"
+                            if exit_code == 0 and self._state["status"] == "time_limit"
+                            else ("completed" if exit_code == 0 else "error")
+                        )
+                    )
+                    pre_critical = bool(self._state.get("criticalFailure"))
+                    pre_critical_reason = str(
+                        self._state.get("criticalFailureReason") or ""
+                    ).strip()
+                    suppress_shutdown = (
+                        mode == "study"
+                        and pre_terminal in SHUTDOWN_OUTCOMES
+                        and bool(self._state.get("shutdownOnComplete"))
+                        and pre_critical
+                        and not self._shutdown_cancelled_for_run
+                        and not self._closed
+                    )
+                if suppress_shutdown:
+                    reason_hint = f"（{pre_critical_reason}）" if pre_critical_reason else ""
+                    logger.warn(
+                        f"检测到正式考试关键失败{reason_hint}，已自动跳过任务完成后的自动关机，请人工核对考试状态。",
+                        shift=True,
+                    )
                 logger.emit_debug = False
                 try:
                     logger.save(inform=False)
@@ -763,10 +805,12 @@ class TaskManager:
                             )
                         else:
                             terminal_status = "error"
+                        has_critical = bool(self._state.get("criticalFailure"))
                         should_schedule = (
                             mode == "study"
                             and terminal_status in SHUTDOWN_OUTCOMES
                             and bool(self._state.get("shutdownOnComplete"))
+                            and not has_critical
                             and not self._shutdown_cancelled_for_run
                             and not self._closed
                         )
@@ -784,10 +828,30 @@ class TaskManager:
                     with self._lock:
                         if self._run_id != run_id:
                             return
+                        final_attention = str(
+                            self._state.get("needsAttention") or ""
+                        ).strip()
+                        final_critical = bool(self._state.get("criticalFailure"))
+                        final_critical_reason = str(
+                            self._state.get("criticalFailureReason") or ""
+                        ).strip()
+                        keep_critical = (
+                            exit_code == 0
+                            and not (self._cancel_requested or exit_code == -1)
+                            and final_critical
+                        )
                         self._active_task = None
                         self._cancel_event = None
                         self._state["finishedAt"] = _now_secs()
-                        self._state["needsAttention"] = ""
+                        self._state["criticalFailure"] = keep_critical
+                        self._state["criticalFailureReason"] = (
+                            final_critical_reason if keep_critical else ""
+                        )
+                        self._state["needsAttention"] = (
+                            final_attention or final_critical_reason
+                            if keep_critical
+                            else ""
+                        )
                         if self._cancel_requested or exit_code == -1:
                             self._state["status"] = "cancelled"
                             self._state["stage"] = "已停止"

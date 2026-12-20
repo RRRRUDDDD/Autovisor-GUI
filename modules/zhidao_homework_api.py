@@ -199,10 +199,34 @@ def extract_exam_questions(payload) -> list[dict]:
             dtos = [part] if part.get("eid") or part.get("questionId") or part.get("id") else []
         for dto in dtos or []:
             if isinstance(dto, dict):
-                normalized = normalize_question(dto)
-                if normalized["eid"] or normalized["question_id"]:
-                    questions.append(normalized)
+                questions.extend(_flatten_question_dto(dto))
     return questions
+
+
+def _flatten_question_dto(
+    dto: dict, parent_text: str = "", group_eid: str = ""
+):
+    """展开阅读理解等复合题的子题; 把材料文本带入子题内容, 供 AI/题库识别."""
+    if not isinstance(dto, dict):
+        return
+    children = dto.get("questionChildrens") or []
+    own_text = str(dto.get("name") or dto.get("content") or "").strip()
+    if isinstance(children, list) and children:
+        context = "\n".join(part for part in (parent_text, own_text) if part)
+        child_group = group_eid or str(dto.get("eid") or "")
+        for child in children:
+            if isinstance(child, dict):
+                yield from _flatten_question_dto(child, context, child_group)
+        return
+    normalized = normalize_question(dto)
+    if not (normalized["eid"] or normalized["question_id"]):
+        return
+    if parent_text:
+        normalized["content"] = (parent_text + "\n" + normalized["content"]).strip()
+        normalized["parent_content"] = parent_text
+    if group_eid:
+        normalized["group_eid"] = group_eid
+    yield normalized
 
 
 def extract_homework_list(payload) -> dict:

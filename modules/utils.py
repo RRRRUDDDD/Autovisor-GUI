@@ -83,8 +83,20 @@ def is_zhihuishu_domain(domain) -> bool:
     return host == "zhihuishu.com" or host.endswith(".zhihuishu.com")
 
 
+_CAS_AUTH_COOKIES = frozenset({"CASTGC", "CASPRIVACY"})
+_EMPTY_COOKIE_LITERALS = frozenset({"", '""', "''", "null", '"null"', "'null'"})
+
+
+def is_empty_cas_cookie(name, value) -> bool:
+    """过滤 CAS 异常下发的空值/字面量引号 CASTGC/CASPRIVACY，避免 Path=/cas/ 遮蔽有效票据。"""
+    if str(name or "").strip().upper() not in _CAS_AUTH_COOKIES:
+        return False
+    text = str("" if value is None else value).strip()
+    return text.lower() in _EMPTY_COOKIE_LITERALS
+
+
 def filter_zhihuishu_cookies(cookies, now=None):
-    """筛出智慧树域下未过期的 Cookies, 其余(过期/无效/第三方)全部丢弃。"""
+    """筛出智慧树域下未过期的 Cookies, 其余(过期/无效/第三方/空CAS票据)全部丢弃。"""
     now = time.time() if now is None else now
     filtered = []
     for cookie in cookies or []:
@@ -92,6 +104,8 @@ def filter_zhihuishu_cookies(cookies, now=None):
             continue
         name = str(cookie.get("name") or "").strip()
         if not name or not is_zhihuishu_domain(cookie.get("domain")):
+            continue
+        if is_empty_cas_cookie(name, cookie.get("value")):
             continue
         expires = cookie.get("expires", cookie.get("expirationDate"))
         if isinstance(expires, (int, float)) and expires > 0 and expires <= now:
@@ -130,6 +144,8 @@ def normalize_zhihuishu_cookies(cookies, now=None):
         name = str(cookie.get("name") or "").strip()
         valid_domain = is_zhihuishu_domain(domain)
         if not name or not valid_domain:
+            continue
+        if is_empty_cas_cookie(name, cookie.get("value")):
             continue
         expires = cookie.get("expires", cookie.get("expirationDate"))
         if isinstance(expires, (int, float)) and expires > 0 and expires <= now:

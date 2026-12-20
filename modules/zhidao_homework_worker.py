@@ -1308,6 +1308,7 @@ class ZhidaoHomeworkWorker:
                 return stats
             stats["rounds"] += 1
             answered = 0
+            answered_groups: set[str] = set()
             for question in questions:
                 if self._is_cancelled():
                     stats["answered"] = answered
@@ -1333,10 +1334,14 @@ class ZhidaoHomeworkWorker:
                     school_id=school_id,
                 )
                 answered += 1
+                group_eid = str(question.get("group_eid") or question.get("eid") or "")
+                if group_eid:
+                    answered_groups.add(group_eid)
                 logger.info(
                     f"作业作答 {question['eid']}({source}): {question.get('content', '')[:40]}"
                 )
             stats["answered"] = answered
+            stats["groups_answered"] = len(answered_groups)
 
             if self._is_cancelled():
                 logger.warn("知到作业收到取消信号, 放弃自动提交.")
@@ -1353,7 +1358,7 @@ class ZhidaoHomeworkWorker:
                     recruit_id=recruit_id,
                     exam_id=exam_key,
                     stu_exam_id=stu_exam_id,
-                    achieve_count=answered,
+                    achieve_count=len(answered_groups) or answered,
                 )
             except CaptchaRequiredError as exc:
                 exc.retryable = False

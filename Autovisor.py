@@ -39,7 +39,12 @@ from modules.auth_flow import (  # noqa: F401
     save_credentials_to_config,
 )
 from modules.banner import print_banner
-from modules.browser import BrowserSession, create_browser_session, get_screen_size  # noqa: F401
+from modules.browser import (  # noqa: F401
+    BrowserSession,
+    PlaywrightKeeper,
+    create_browser_session,
+    get_screen_size,
+)
 from modules.configs import Config, ConfigError, ensure_config_files
 from modules.course_fetcher import (
     append_courses_to_config,
@@ -123,6 +128,25 @@ from modules.utils import (
 # 导入即就绪的默认日志器与默认 Cookie 路径（单轮运行期间由 RunContext 隔离）
 logger = Logger()
 COOKIE_PATH = get_runtime_path("data", "cookies.json")
+_retained_browser: tuple[PlaywrightKeeper, BrowserSession] | None = None
+
+
+async def close_retained_browser(timeout: float = 5.0) -> None:
+    """关闭任务完成后保留的浏览器与 Playwright 驱动（带超时保护，避免退出卡死）。"""
+    global _retained_browser
+    retained, _retained_browser = _retained_browser, None
+    if retained is None:
+        return
+    keeper, session = retained
+    step_timeout = max(0.5, float(timeout))
+    try:
+        await asyncio.wait_for(session.close(), timeout=step_timeout)
+    except Exception:
+        pass
+    try:
+        await asyncio.wait_for(keeper.close(), timeout=step_timeout)
+    except Exception:
+        pass
 
 
 async def run_fetch_courses(config, write_config: bool = False) -> int:
@@ -207,9 +231,10 @@ async def main(config, cancel_event: threading.Event | None = None) -> bool:
 async def _main_impl(
     config, notifier, cancel_event: threading.Event | None = None
 ) -> bool:
-    global COOKIE_PATH
+    global COOKIE_PATH, _retained_browser
     if cancel_event is not None:
         config._cancel_event = cancel_event
+    setattr(config, "_critical_failure", False)
     COOKIE_PATH = get_runtime_path("data", "cookies.json")
     ctx = RunContext(
         cookie_path=COOKIE_PATH,
@@ -222,6 +247,12 @@ async def _main_impl(
     window_hotkey = None
     all_courses_complete = True
     run_ok = True
+    assessment_failed = 0
+    exam_needs_manual_submit = False
+    keep_browser_opt_in = bool(getattr(config, "_keep_browser_on_complete", False))
+    keep_browser_on_exam_attention = bool(
+        getattr(config, "_keep_browser_on_exam_attention", False)
+    )
     if config.enableAutoCaptcha:
         logger.section("依赖检查")
         logger.info("正在检查验证码识别依赖...")
@@ -229,7 +260,8 @@ async def _main_impl(
         logger.info("验证码识别依赖已就绪!")
 
     logger.section("登录")
-    async with async_playwright() as p:
+    keeper = PlaywrightKeeper(async_playwright)
+    async with keeper as p:
         cookies = None if getattr(config, "attach_existing_chrome", False) else load_cookies(ctx.cookie_path)
         remember_login_cookies(cookies, ctx=ctx)
         if not getattr(config, "attach_existing_chrome", False):
@@ -237,9 +269,12 @@ async def _main_impl(
         logger.event("本地凭证", 数量=len(cookies) if cookies else 0, 文件=ctx.cookie_path)
         session = await create_browser_session(p, config, cookies, logger)
         monitor_task = None
+        page = None
         context = None
         quiz_tasks: set[asyncio.Task] = set()
         _on_new_page = None
+        keep_browser = False
+        keep_for_attention = False
         try:
             page, context = session.page, session.context
             set_active_page(page, asyncio.get_running_loop())
@@ -508,13 +543,42 @@ async def _main_impl(
                 ):
                     ctx.popups_enabled.clear()
                     try:
-                        await run_zhidao_assessment_stage(
+                        assessment_summary = await run_zhidao_assessment_stage(
                             page, course_url, assessment_parsed, config, logger
                         )
+                        exam_summary = (
+                            (assessment_summary or {}).get("exam") or {}
+                        )
+                        failed_count = int(exam_summary.get("failed", 0) or 0)
+                        if failed_count > 0:
+                            assessment_failed += failed_count
+                            logger.warn(
+                                f"正式考试有 {failed_count} 场失败/未交卷, "
+                                "请人工核对日志与浏览器页面.",
+                                shift=True,
+                            )
+                        exam_details = exam_summary.get("details") or []
+                        if any(
+                            isinstance(d, dict) and d.get("ok") and not d.get("submitted")
+                            for d in exam_details
+                        ):
+                            exam_needs_manual_submit = True
                     except Exception as exc:
+                        assessment_failed += 1
                         logger.log_exception("知到作业/考试阶段失败.", exc)
                     finally:
                         ctx.popups_enabled.set()
+            shutdown_armed = bool(getattr(config, "shutdownOnComplete", False))
+            exam_needs_attention = assessment_failed > 0 or exam_needs_manual_submit
+            keep_for_attention = exam_needs_attention
+            keep_browser = (
+                run_ok
+                and not shutdown_armed
+                and (
+                    keep_browser_opt_in
+                    or (keep_browser_on_exam_attention and exam_needs_attention)
+                )
+            )
         finally:
             if context is not None and _on_new_page is not None:
                 remove_listener = getattr(context, "remove_listener", None)
@@ -552,19 +616,64 @@ async def _main_impl(
                     await persist_login_cookies(context, ctx=ctx)
                 except Exception as exc:
                     logger.log_exception("刷新登录 Cookies 失败.", exc)
-            await session.close()
+            if keep_browser:
+                await close_retained_browser()
+                detach_fn = getattr(session, "detach_fp_collector", None)
+                if callable(detach_fn):
+                    detach_fn(clear_store=False)
+                if keep_for_attention and page is not None and (
+                    should_hide_window(config) or is_window_hidden(page)
+                ):
+                    try:
+                        await display_window(page)
+                    except Exception as exc:
+                        logger.debug(
+                            f"恢复浏览器窗口显示失败: {logger.summarize_exception(exc)}"
+                        )
+                keeper.keep_alive = True
+                _retained_browser = (keeper, session)
+                logger.info(
+                    "已保留浏览器窗口与当前考试页面供人工核对/提交（下次运行或退出软件时关闭）.",
+                    shift=True,
+                )
+            else:
+                await session.close()
 
     logger.section("任务结束")
     logger.event(
         "运行结果",
         正常退出=run_ok,
-        全部完成=all_courses_complete,
+        全部完成=all_courses_complete and assessment_failed == 0,
+        考试失败=assessment_failed,
     )
     logger.clear_context()
     if not run_ok:
         logger.warn("本轮因课时进度未确认而停止.", shift=True)
         await notifier.notify_error("本轮因课时进度未确认而停止，请查看运行日志。")
         return False
+    if assessment_failed:
+        setattr(config, "_critical_failure", True)
+        logger.event(
+            "知到考试",
+            状态="失败",
+            名称="正式考试阶段",
+            原因="存在失败/未交卷",
+            失败场次=assessment_failed,
+        )
+        logger.warn(
+            f"课程流程已结束, 但正式考试有 {assessment_failed} 场失败/未交卷; "
+            "任务完成不代表考试已交卷, 请查看日志并在浏览器页面核对或手动提交.",
+            shift=True,
+        )
+        logger.event(
+            "人工介入",
+            状态="需要",
+            原因="正式考试有失败/未交卷, 请人工核对",
+        )
+        await notifier.notify_error(
+            f"正式考试有 {assessment_failed} 场失败/未交卷，请查看日志并在浏览器中核对。"
+        )
+        return True
     is_review = getattr(config, "reviewMode", False) is True
     if all_courses_complete:
         if is_review:
@@ -804,20 +913,27 @@ def cli() -> int:
             return 2
         if not config.qr_login:
             ensure_credentials(config)
+        setattr(config, "_critical_failure", False)
         if not asyncio.run(main(config)):
             exit_code = 1
         elif config.shutdownOnComplete:
-            from modules.shutdown import ShutdownManager
-
-            mgr = ShutdownManager()
-            try:
-                mgr.schedule(1)
+            if getattr(config, "_critical_failure", False):
                 logger.warn(
-                    f"学习任务已结束，系统将在 {mgr.delay} 秒后自动关机（Windows 可运行 shutdown /a 取消）。",
+                    "检测到正式考试关键失败，已自动跳过任务完成后的自动关机，请人工核对考试状态。",
                     shift=True,
                 )
-            except Exception as exc:
-                logger.error(f"自动关机启动失败: {exc}", shift=True)
+            else:
+                from modules.shutdown import ShutdownManager
+
+                mgr = ShutdownManager()
+                try:
+                    mgr.schedule(1)
+                    logger.warn(
+                        f"学习任务已结束，系统将在 {mgr.delay} 秒后自动关机（Windows 可运行 shutdown /a 取消）。",
+                        shift=True,
+                    )
+                except Exception as exc:
+                    logger.error(f"自动关机启动失败: {exc}", shift=True)
     except TargetClosedError as exc:
         if "BrowserType.launch" in repr(exc):
             logger.log_exception("浏览器相关流程异常结束.", exc)

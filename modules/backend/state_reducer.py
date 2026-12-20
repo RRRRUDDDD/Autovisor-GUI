@@ -61,6 +61,8 @@ def default_run_state() -> dict:
         "courseElapsedMin": 0.0,
         "completedLessons": [],
         "needsAttention": "",
+        "criticalFailure": False,
+        "criticalFailureReason": "",
         "errorMessage": "",
         "logFilePath": "",
         "logs": [],
@@ -322,7 +324,9 @@ def _handle_resource_fill(state: dict, fields: dict) -> bool:
     return True
 
 
-def _make_zhidao_assessment_handler(event_name: str) -> Callable[[dict, dict], bool]:
+def _make_zhidao_assessment_handler(
+    event_name: str, *, critical_on_failure: bool = False
+) -> Callable[[dict, dict], bool]:
     def _handler(state: dict, fields: dict) -> bool:
         item_name = str(fields.get("名称") or "").strip()
         status_val = str(fields.get("状态") or "").strip()
@@ -363,6 +367,22 @@ def _make_zhidao_assessment_handler(event_name: str) -> Callable[[dict, dict], b
                 state["lessonProgress"] = 100.0
             state["progressDesc"] = (
                 f"{event_name}完成 {seq_text}" if seq_text else f"{event_name}完成"
+            )
+            return True
+        if status_val in ("失败", "超时", "验证超时"):
+            reason = str(
+                fields.get("原因") or fields.get("错误") or "执行失败"
+            ).strip()
+            msg = f"{event_name}失败: {reason[:80]}" if reason else f"{event_name}失败"
+            if critical_on_failure:
+                state["criticalFailure"] = True
+                if not str(state.get("criticalFailureReason") or "").strip():
+                    state["criticalFailureReason"] = msg
+                state["needsAttention"] = msg
+            state["progressDesc"] = (
+                f"{event_name}失败 {seq_text}".strip()
+                if seq_text
+                else f"{event_name}失败"
             )
             return True
         return False
@@ -425,8 +445,12 @@ EVENT_HANDLERS: dict[str, Callable[[dict, dict], bool]] = {
     EVT_EXAM_ANSWER: _handle_exam_answer,
     EVT_KP_EXAM_RESULT: _handle_kp_exam_result,
     EVT_RESOURCE_FILL: _handle_resource_fill,
-    EVT_ZHIDAO_HOMEWORK: _make_zhidao_assessment_handler(EVT_ZHIDAO_HOMEWORK),
-    EVT_ZHIDAO_EXAM: _make_zhidao_assessment_handler(EVT_ZHIDAO_EXAM),
+    EVT_ZHIDAO_HOMEWORK: _make_zhidao_assessment_handler(
+        EVT_ZHIDAO_HOMEWORK, critical_on_failure=False
+    ),
+    EVT_ZHIDAO_EXAM: _make_zhidao_assessment_handler(
+        EVT_ZHIDAO_EXAM, critical_on_failure=True
+    ),
     EVT_TIME_LIMIT: _handle_time_limit,
     EVT_MANUAL_ATTENTION: _handle_manual_attention,
     EVT_SECURITY_VERIFY: _handle_security_verify,

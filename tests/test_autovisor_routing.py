@@ -745,13 +745,23 @@ class ZhidaoSharedCourseAssessmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(summary["homework"]["details"][1]["ok"])
         self.assertEqual(summary["homework"]["details"][1]["reason"], "vision_failed")
 
-        self.assertEqual(summary["exam"]["done"], 1)
-        self.assertEqual(summary["exam"]["failed"], 1)
+        # 正式考试含图片题时 fail-closed: 只保存文本题, 不调用作业视觉流程,
+        # 也不把未交卷的考试计为完成; 需人工完成图片题后提交。
+        self.assertEqual(summary["exam"]["done"], 0)
+        self.assertEqual(summary["exam"]["failed"], 2)
         self.assertEqual(summary["exam"]["skipped"], 0)
-        self.assertTrue(summary["exam"]["details"][0]["submitted"])
-        self.assertEqual(summary["exam"]["details"][0]["answered"], 3)
+        self.assertEqual(
+            summary["exam"]["details"][0]["reason"],
+            "exam_image_questions_unsupported",
+        )
+        self.assertEqual(summary["exam"]["details"][0]["answered"], 2)
         self.assertFalse(summary["exam"]["details"][1]["ok"])
-        self.assertEqual(summary["exam"]["details"][1]["reason"], "vision_failed")
+        self.assertEqual(
+            summary["exam"]["details"][1]["reason"],
+            "exam_image_questions_unsupported",
+        )
+        # 视觉兜底只用于作业; 两场考试均不应触发视觉流程
+        self.assertEqual(vision_mock.await_count, 2)
 
     async def test_main_triggers_zhidao_assessment_after_catalog_completed(self):
         from modules.course_runner import CourseOutcome

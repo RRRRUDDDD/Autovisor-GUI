@@ -7,7 +7,13 @@ import sys
 from typing import Any
 from urllib.parse import urlparse
 
-from playwright.async_api import Browser, BrowserContext, Page, Playwright
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    Page,
+    Playwright,
+    async_playwright,
+)
 from modules.quiz_dom import TargetClosedError
 
 from modules.http_utils import build_playwright_proxy
@@ -25,11 +31,7 @@ class BrowserSession:
 
     async def close(self) -> None:
         """Close only resources owned by Autovisor."""
-        if self.fp_collector is not None:
-            try:
-                self.fp_collector.detach(clear_store=True)
-            except Exception:
-                pass
+        self.detach_fp_collector(clear_store=True)
         try:
             if self.attached:
                 if not self.page.is_closed():
@@ -38,6 +40,43 @@ class BrowserSession:
             await self.browser.close()
         except TargetClosedError:
             return
+
+    def detach_fp_collector(self, *, clear_store: bool = False) -> None:
+        """解除 YidunFpCollector 事件监听（保留浏览器待机时释放监听，避免空闲拦截）。"""
+        collector, self.fp_collector = self.fp_collector, None
+        if collector is not None:
+            try:
+                collector.detach(clear_store=clear_store)
+            except Exception:
+                pass
+
+
+class PlaywrightKeeper:
+    """管理 Playwright 生命周期；保留浏览器时不退出驱动。"""
+
+    def __init__(self, factory=None):
+        self._factory = factory or async_playwright
+        self._manager = None
+        self._playwright = None
+        self.keep_alive = False
+
+    async def __aenter__(self) -> Playwright:
+        self._manager = self._factory()
+        self._playwright = await self._manager.__aenter__()
+        return self._playwright
+
+    async def __aexit__(self, exc_type, exc, tb) -> bool:
+        if self.keep_alive:
+            return False
+        await self.close()
+        return False
+
+    async def close(self) -> None:
+        self.keep_alive = False
+        manager, self._manager = self._manager, None
+        self._playwright = None
+        if manager is not None:
+            await manager.__aexit__(None, None, None)
 
 
 def get_effective_driver(config_driver: str) -> str:
