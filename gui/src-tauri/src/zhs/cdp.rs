@@ -8,7 +8,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::stream::MaybeTlsStream;
@@ -74,32 +74,9 @@ fn is_static_asset_url(url_lower: &str) -> bool {
 }
 
 pub(crate) fn decode_base64_utf8(input: &str) -> Option<String> {
-    fn val(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' | b'-' => Some(62),
-            b'/' | b'_' => Some(63),
-            _ => None,
-        }
-    }
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
-    let mut buf: u32 = 0;
-    let mut bits: u8 = 0;
-    for b in input.bytes() {
-        if b.is_ascii_whitespace() || b == b'=' {
-            continue;
-        }
-        let v = val(b)?;
-        buf = (buf << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buf >> bits) & 0xff) as u8);
-        }
-    }
-    String::from_utf8(out).ok()
+    crate::credentials::b64_decode(input)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
 pub(crate) struct CdpClient {
@@ -234,7 +211,15 @@ impl CdpClient {
 
     pub fn drain_events(&mut self, duration: Duration) {
         let deadline = Instant::now() + duration;
-        while Instant::now() < deadline {
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let slice = remaining.min(Duration::from_millis(100));
+            if let MaybeTlsStream::Plain(ref stream) = *self.ws.get_ref() {
+                let _ = stream.set_read_timeout(Some(slice));
+            }
             match self.ws.read() {
                 Ok(Message::Text(text)) => {
                     if let Ok(val) = serde_json::from_str::<Value>(&text) {
@@ -247,13 +232,25 @@ impl CdpClient {
                 Ok(Message::Close(_)) => break,
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(ref io_err))
-                    if io_err.kind() == std::io::ErrorKind::WouldBlock
-                        || io_err.kind() == std::io::ErrorKind::TimedOut =>
+                    if io_err.kind() == std::io::ErrorKind::WouldBlock =>
                 {
-                    thread::sleep(Duration::from_millis(40));
+                    let sleep_for = deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(20));
+                    if !sleep_for.is_zero() {
+                        thread::sleep(sleep_for);
+                    }
+                }
+                Err(tungstenite::Error::Io(ref io_err))
+                    if io_err.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    // TimedOut 已消耗完整 slice 时长，直接进入下一轮剩余时间检查
                 }
                 Err(_) => break,
             }
+        }
+        if let MaybeTlsStream::Plain(ref stream) = *self.ws.get_ref() {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
         }
     }
 
@@ -407,16 +404,23 @@ pub(crate) fn launch_cdp_browser(
     Ok(child)
 }
 
+fn cdp_http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .expect("failed to build local cdp client")
+    })
+}
+
 pub(crate) fn wait_for_cdp_ws_url(
     port: u16,
     child: &mut Child,
     cancel_flag: &AtomicBool,
 ) -> Result<String, String> {
-    let client = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .map_err(|e| format!("创建本地调试客户端失败: {e}"))?;
+    let client = cdp_http_client();
 
     let list_url = format!("http://127.0.0.1:{port}/json/list");
     let deadline = Instant::now() + Duration::from_secs(20);

@@ -1,5 +1,6 @@
 use crate::process_tree::Job;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::process::{Child, ChildStdin};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -98,7 +99,7 @@ pub struct RunState {
     pub critical_failure_reason: String,
     pub error_message: String,
     pub log_file_path: String,
-    pub logs: Vec<LogEntry>,
+    pub logs: VecDeque<LogEntry>,
     pub logs_truncated: bool,
 }
 
@@ -136,7 +137,7 @@ impl Default for RunState {
             critical_failure_reason: String::new(),
             error_message: String::new(),
             log_file_path: String::new(),
-            logs: Vec::new(),
+            logs: VecDeque::new(),
             logs_truncated: false,
         }
     }
@@ -174,7 +175,7 @@ pub(super) struct LogDeltaPayload {
     pub logs_truncated: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RunStateDelta {
     #[serde(default)]
@@ -220,10 +221,49 @@ pub(super) struct RunStateDelta {
     pub critical_failure_reason: String,
     pub error_message: String,
     pub log_file_path: String,
-    #[serde(default)]
-    pub logs: Option<Vec<LogEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logs: Option<VecDeque<LogEntry>>,
     #[serde(default)]
     pub logs_truncated: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ArcRunState(pub Arc<RunState>);
+
+impl Serialize for ArcRunState {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.0.serialize(serializer)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OutgoingLogDelta {
+    #[serde(rename = "__delta")]
+    pub delta: &'static str,
+    pub run_id: u64,
+    pub revision: u64,
+    pub entries: Vec<LogEntry>,
+    pub logs_truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct OutgoingStateDelta {
+    #[serde(rename = "__delta")]
+    pub delta: &'static str,
+    #[serde(flatten)]
+    pub state: RunStateDelta,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub(super) enum OutgoingSseEvent {
+    Full(ArcRunState),
+    StateDelta(Box<OutgoingStateDelta>),
+    LogDelta(OutgoingLogDelta),
 }
 
 pub(super) struct BackendInner {
@@ -237,6 +277,6 @@ pub(super) struct BackendInner {
     pub child: Option<Child>,
     pub child_stdin: Option<ChildStdin>,
     pub job: Option<Arc<Job>>,
-    pub last_state: RunState,
+    pub last_state: Arc<RunState>,
     pub shutting_down: bool,
 }

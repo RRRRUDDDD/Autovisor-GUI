@@ -3,7 +3,7 @@ use super::model::{
     parse_bool, AutovisorConfig,
 };
 
-fn sanitize_ini_value(raw: &str, should_trim: bool) -> String {
+pub(super) fn sanitize_ini_value(raw: &str, should_trim: bool) -> String {
     let cleaned: String = raw
         .chars()
         .filter(|&c| !matches!(c, '\r' | '\n' | '\0'))

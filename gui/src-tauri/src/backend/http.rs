@@ -50,13 +50,15 @@ impl BackendManager {
         parsed.ok_or_else(|| "内置学习引擎返回了非 JSON 响应".to_string())
     }
 
-    pub async fn post_json_async(
+    async fn post_typed_async<T: serde::de::DeserializeOwned>(
         self: &Arc<Self>,
         app: Option<&AppHandle>,
         path: &str,
         payload: &serde_json::Value,
         timeout_secs: u64,
-    ) -> Result<serde_json::Value, AppError> {
+        http_err_label: &str,
+        parse_err_label: &str,
+    ) -> Result<T, AppError> {
         let (port, token) = self.ensure_ready_async(app).await?;
         let url = format!("http://127.0.0.1:{port}{path}");
         let resp = self
@@ -74,16 +76,51 @@ impl BackendManager {
             .text()
             .await
             .map_err(|e| AppError::backend(format!("读取内置学习引擎响应失败: {e}")))?;
-        let parsed = serde_json::from_str::<serde_json::Value>(&body_text).ok();
 
         if !status_code.is_success() {
+            let parsed = serde_json::from_str::<serde_json::Value>(&body_text).ok();
             let msg = extract_error_message(parsed.as_ref(), || {
-                format!("请求失败（HTTP {status_code}）")
+                format!("{http_err_label}（HTTP {status_code}）")
             });
             return Err(AppError::backend(msg));
         }
 
-        parsed.ok_or_else(|| AppError::backend("内置学习引擎返回了非 JSON 响应"))
+        serde_json::from_str::<T>(&body_text)
+            .map_err(|e| AppError::backend(format!("{parse_err_label}: {e}")))
+    }
+
+    fn commit_state_snapshot(&self, app: Option<&AppHandle>, state: RunState) -> RunState {
+        let (final_state, should_emit) = {
+            let mut guard = lock_unpoisoned(&self.inner);
+            if is_stale_state_snapshot(&guard.last_state, &state) {
+                ((*guard.last_state).clone(), false)
+            } else {
+                guard.last_state = Arc::new(state.clone());
+                (state, true)
+            }
+        };
+        if should_emit {
+            emit_to_app(app, "autovisor-state", &final_state);
+        }
+        final_state
+    }
+
+    pub async fn post_json_async(
+        self: &Arc<Self>,
+        app: Option<&AppHandle>,
+        path: &str,
+        payload: &serde_json::Value,
+        timeout_secs: u64,
+    ) -> Result<serde_json::Value, AppError> {
+        self.post_typed_async(
+            app,
+            path,
+            payload,
+            timeout_secs,
+            "请求失败",
+            "内置学习引擎返回了非 JSON 响应",
+        )
+        .await
     }
 
     pub async fn start_task_async(
@@ -92,49 +129,20 @@ impl BackendManager {
         mode: &str,
         target: &str,
     ) -> Result<RunState, AppError> {
-        let (port, token) = self.ensure_ready_async(Some(&app)).await?;
-        let url = format!("http://127.0.0.1:{port}/api/tasks/start");
-        let resp = self
-            .async_api_client
-            .post(&url)
-            .header("X-Autovisor-Token", &token)
-            .json(&serde_json::json!({
-                "mode": mode,
-                "target": target,
-            }))
-            .send()
-            .await
-            .map_err(|e| AppError::backend(format!("连接内置学习引擎失败: {e}")))?;
-
-        let status_code = resp.status();
-        let body_text = resp
-            .text()
-            .await
-            .map_err(|e| AppError::backend(format!("读取内置学习引擎响应失败: {e}")))?;
-
-        if !status_code.is_success() {
-            let parsed = serde_json::from_str::<serde_json::Value>(&body_text).ok();
-            let msg = extract_error_message(parsed.as_ref(), || {
-                format!("启动任务失败（HTTP {status_code}）")
-            });
-            return Err(AppError::backend(msg));
-        }
-
-        let state: RunState = serde_json::from_str(&body_text)
-            .map_err(|e| AppError::backend(format!("解析任务状态失败: {e}")))?;
-        let (final_state, should_emit) = {
-            let mut guard = lock_unpoisoned(&self.inner);
-            if is_stale_state_snapshot(&guard.last_state, &state) {
-                (guard.last_state.clone(), false)
-            } else {
-                guard.last_state = state.clone();
-                (state, true)
-            }
-        };
-        if should_emit {
-            emit_to_app(Some(&app), "autovisor-state", &final_state);
-        }
-        Ok(final_state)
+        let state: RunState = self
+            .post_typed_async(
+                Some(&app),
+                "/api/tasks/start",
+                &serde_json::json!({
+                    "mode": mode,
+                    "target": target,
+                }),
+                15,
+                "启动任务失败",
+                "解析任务状态失败",
+            )
+            .await?;
+        Ok(self.commit_state_snapshot(Some(&app), state))
     }
 
     pub async fn stop_task_async(self: &Arc<Self>, app: Option<&AppHandle>) -> RunState {
@@ -153,18 +161,14 @@ impl BackendManager {
                 .async_api_client
                 .post(&url)
                 .header("X-Autovisor-Token", &token)
+                .timeout(Duration::from_secs(15))
                 .json(&serde_json::json!({}))
                 .send()
                 .await
             {
                 if resp.status().is_success() {
                     if let Ok(state) = resp.json::<RunState>().await {
-                        {
-                            let mut guard = lock_unpoisoned(&self.inner);
-                            guard.last_state = state.clone();
-                        }
-                        emit_to_app(app, "autovisor-state", &state);
-                        return state;
+                        return self.commit_state_snapshot(app, state);
                     }
                 }
             }
@@ -179,12 +183,13 @@ impl BackendManager {
         let snapshot = {
             let mut guard = lock_unpoisoned(&self.inner);
             if guard.last_state.status == "running" || guard.last_state.status == "stopping" {
-                guard.last_state.status = "cancelled".to_string();
-                guard.last_state.stage = "已停止".to_string();
-                guard.last_state.finished_at = Some(now_secs());
-                guard.last_state.needs_attention.clear();
+                let last = Arc::make_mut(&mut guard.last_state);
+                last.status = "cancelled".to_string();
+                last.stage = "已停止".to_string();
+                last.finished_at = Some(now_secs());
+                last.needs_attention.clear();
             }
-            guard.last_state.clone()
+            (*guard.last_state).clone()
         };
         emit_to_app(app, "autovisor-state", &snapshot);
         snapshot
@@ -194,39 +199,17 @@ impl BackendManager {
         self: &Arc<Self>,
         app: Option<&AppHandle>,
     ) -> Result<RunState, AppError> {
-        let (port, token) = self.ensure_ready_async(app).await?;
-        let url = format!("http://127.0.0.1:{port}/api/tasks/cancel-shutdown");
-        let resp = self
-            .async_api_client
-            .post(&url)
-            .header("X-Autovisor-Token", &token)
-            .json(&serde_json::json!({}))
-            .send()
-            .await
-            .map_err(|e| AppError::backend(format!("连接内置学习引擎失败: {e}")))?;
-
-        let status_code = resp.status();
-        let body_text = resp
-            .text()
-            .await
-            .map_err(|e| AppError::backend(format!("读取内置学习引擎响应失败: {e}")))?;
-
-        if !status_code.is_success() {
-            let parsed = serde_json::from_str::<serde_json::Value>(&body_text).ok();
-            let msg = extract_error_message(parsed.as_ref(), || {
-                format!("取消关机失败（HTTP {status_code}）")
-            });
-            return Err(AppError::backend(msg));
-        }
-
-        let state: RunState = serde_json::from_str(&body_text)
-            .map_err(|e| AppError::backend(format!("解析任务状态失败: {e}")))?;
-        {
-            let mut guard = lock_unpoisoned(&self.inner);
-            guard.last_state = state.clone();
-        }
-        emit_to_app(app, "autovisor-state", &state);
-        Ok(state)
+        let state: RunState = self
+            .post_typed_async(
+                app,
+                "/api/tasks/cancel-shutdown",
+                &serde_json::json!({}),
+                15,
+                "取消关机失败",
+                "解析任务状态失败",
+            )
+            .await?;
+        Ok(self.commit_state_snapshot(app, state))
     }
 }
 

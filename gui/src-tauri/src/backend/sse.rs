@@ -1,9 +1,9 @@
 use super::process::reap_backend_process;
 use super::types::{
-    emit_to_app, lock_unpoisoned, now_secs, BackendInner, BackendStatusSnapshot, LogDeltaPayload,
-    RunState, RunStateDelta,
+    emit_to_app, lock_unpoisoned, now_secs, ArcRunState, BackendInner, BackendStatusSnapshot,
+    LogDeltaPayload, OutgoingLogDelta, OutgoingSseEvent, OutgoingStateDelta, RunState,
+    RunStateDelta,
 };
-use std::io::{BufRead, BufReader};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tauri::AppHandle;
@@ -34,72 +34,98 @@ pub(super) fn is_stale_state_snapshot(current: &RunState, incoming: &RunState) -
     {
         return true;
     }
-    let cur_last_seq = current.logs.last().map(|e| e.seq).unwrap_or(0);
-    let inc_last_seq = incoming.logs.last().map(|e| e.seq).unwrap_or(0);
+    let cur_last_seq = current.logs.back().map(|e| e.seq).unwrap_or(0);
+    let inc_last_seq = incoming.logs.back().map(|e| e.seq).unwrap_or(0);
     cur_last_seq > inc_last_seq
 }
 
-fn apply_snapshot_event(state: &mut RunState, payload: &str) -> Option<serde_json::Value> {
-    let full = serde_json::from_str::<RunState>(payload).ok()?;
+pub(super) enum ParsedSseEvent {
+    Snapshot(Box<RunState>),
+    LogDelta(LogDeltaPayload),
+    StateDelta(Box<RunStateDelta>),
+}
+
+pub(super) fn parse_sse_event(event_name: &str, payload: &str) -> Option<ParsedSseEvent> {
+    match event_name {
+        "snapshot" => serde_json::from_str::<RunState>(payload)
+            .ok()
+            .map(|s| ParsedSseEvent::Snapshot(Box::new(s))),
+        "log" => serde_json::from_str::<LogDeltaPayload>(payload)
+            .ok()
+            .map(ParsedSseEvent::LogDelta),
+        _ => serde_json::from_str::<RunStateDelta>(payload)
+            .ok()
+            .map(|d| ParsedSseEvent::StateDelta(Box::new(d))),
+    }
+}
+
+fn apply_parsed_snapshot(
+    state: &mut Arc<RunState>,
+    full: RunState,
+) -> Option<OutgoingSseEvent> {
     if is_stale_state_snapshot(state, &full) {
         return None;
     }
-    *state = full.clone();
-    serde_json::to_value(&full).ok()
+    *state = Arc::new(full);
+    Some(OutgoingSseEvent::Full(ArcRunState(Arc::clone(state))))
 }
 
-fn apply_log_delta_event(state: &mut RunState, payload: &str) -> Option<serde_json::Value> {
-    let delta = serde_json::from_str::<LogDeltaPayload>(payload).ok()?;
+fn apply_parsed_log_delta(
+    state: &mut Arc<RunState>,
+    delta: LogDeltaPayload,
+) -> Option<OutgoingSseEvent> {
     if delta.run_id > 0 && state.run_id > 0 && delta.run_id < state.run_id {
         return None;
     }
-    let run_advanced = delta.run_id > 0 && state.run_id > 0 && delta.run_id > state.run_id;
+    let state_mut = Arc::make_mut(state);
+    let run_advanced = delta.run_id > 0 && state_mut.run_id > 0 && delta.run_id > state_mut.run_id;
     if run_advanced {
-        state.run_id = delta.run_id;
-        state.revision = delta.revision;
-        state.logs.clear();
-        state.logs_truncated = false;
+        state_mut.run_id = delta.run_id;
+        state_mut.revision = delta.revision;
+        state_mut.logs.clear();
+        state_mut.logs_truncated = false;
     } else {
-        if delta.run_id > state.run_id {
-            state.run_id = delta.run_id;
+        if delta.run_id > state_mut.run_id {
+            state_mut.run_id = delta.run_id;
         }
-        if delta.revision > state.revision {
-            state.revision = delta.revision;
+        if delta.revision > state_mut.revision {
+            state_mut.revision = delta.revision;
         }
     }
-    let prev_truncated = state.logs_truncated;
-    let mut last_seq = state.logs.last().map(|e| e.seq).unwrap_or(0);
+    let prev_truncated = state_mut.logs_truncated;
+    let mut last_seq = state_mut.logs.back().map(|e| e.seq).unwrap_or(0);
     let mut appended = Vec::with_capacity(delta.entries.len());
     for entry in delta.entries {
         if entry.seq > last_seq {
             last_seq = entry.seq;
-            state.logs.push(entry.clone());
+            state_mut.logs.push_back(entry.clone());
             appended.push(entry);
         }
     }
-    if state.logs.len() > LOG_LIMIT {
-        let overflow = state.logs.len() - LOG_LIMIT;
-        state.logs.drain(0..overflow);
-        state.logs_truncated = true;
+    while state_mut.logs.len() > LOG_LIMIT {
+        state_mut.logs.pop_front();
+        state_mut.logs_truncated = true;
     }
     if let Some(trunc) = delta.logs_truncated {
-        state.logs_truncated = state.logs_truncated || trunc;
+        state_mut.logs_truncated = state_mut.logs_truncated || trunc;
     }
-    let became_truncated = state.logs_truncated && !prev_truncated;
+    let became_truncated = state_mut.logs_truncated && !prev_truncated;
     if !run_advanced && appended.is_empty() && !became_truncated {
         return None;
     }
-    Some(serde_json::json!({
-        "__delta": "log",
-        "runId": state.run_id,
-        "revision": state.revision,
-        "entries": appended,
-        "logsTruncated": state.logs_truncated,
+    Some(OutgoingSseEvent::LogDelta(OutgoingLogDelta {
+        delta: "log",
+        run_id: state_mut.run_id,
+        revision: state_mut.revision,
+        entries: appended,
+        logs_truncated: state_mut.logs_truncated,
     }))
 }
 
-fn apply_state_delta_event(state: &mut RunState, payload: &str) -> Option<serde_json::Value> {
-    let delta = serde_json::from_str::<RunStateDelta>(payload).ok()?;
+fn apply_parsed_state_delta(
+    state: &mut Arc<RunState>,
+    mut delta: RunStateDelta,
+) -> Option<OutgoingSseEvent> {
     if delta.run_id > 0 && state.run_id > 0 {
         if delta.run_id < state.run_id {
             return None;
@@ -108,142 +134,230 @@ fn apply_state_delta_event(state: &mut RunState, payload: &str) -> Option<serde_
             return None;
         }
     }
-    let run_advanced = delta.run_id > 0 && state.run_id > 0 && delta.run_id > state.run_id;
+    let state_mut = Arc::make_mut(state);
+    let run_advanced = delta.run_id > 0 && state_mut.run_id > 0 && delta.run_id > state_mut.run_id;
     if run_advanced {
-        state.run_id = delta.run_id;
-        state.revision = delta.revision;
+        state_mut.run_id = delta.run_id;
+        state_mut.revision = delta.revision;
         if delta.logs.is_none() {
-            state.logs.clear();
-            state.logs_truncated = false;
+            state_mut.logs.clear();
+            state_mut.logs_truncated = false;
         }
     } else {
         if delta.run_id > 0 {
-            state.run_id = delta.run_id;
+            state_mut.run_id = delta.run_id;
         }
-        if delta.revision > state.revision {
-            state.revision = delta.revision;
+        if delta.revision > state_mut.revision {
+            state_mut.revision = delta.revision;
         }
     }
-    state.status = delta.status;
-    state.mode = delta.mode;
-    state.review_mode = delta.review_mode;
-    state.quiz_only_mode = delta.quiz_only_mode;
-    state.shutdown_on_complete = delta.shutdown_on_complete;
-    state.shutdown = delta.shutdown;
-    state.started_at = delta.started_at;
-    state.finished_at = delta.finished_at;
-    state.exit_code = delta.exit_code;
-    state.stage = delta.stage;
-    state.course_index = delta.course_index;
-    state.course_total = delta.course_total;
-    state.current_course = delta.current_course;
-    state.catalog_type = delta.catalog_type;
-    state.current_lesson = delta.current_lesson;
-    state.lesson_progress = delta.lesson_progress;
-    state.mastery_total = delta.mastery_total;
-    state.mastery_done = delta.mastery_done;
-    state.mastery_percent = delta.mastery_percent;
-    state.mastery_average = delta.mastery_average;
-    state.progress_desc = delta.progress_desc;
-    state.remaining_minutes = delta.remaining_minutes;
-    state.course_elapsed_min = delta.course_elapsed_min;
-    state.completed_lessons = delta.completed_lessons;
-    state.needs_attention = delta.needs_attention;
-    state.critical_failure = delta.critical_failure;
-    state.critical_failure_reason = delta.critical_failure_reason;
-    state.error_message = delta.error_message;
-    state.log_file_path = delta.log_file_path;
-    if let Some(full_logs) = delta.logs {
-        state.logs = full_logs;
-        state.logs_truncated = delta.logs_truncated;
-        serde_json::to_value(&*state).ok()
+    if let Some(full_logs) = delta.logs.take() {
+        state_mut.status = delta.status;
+        state_mut.mode = delta.mode;
+        state_mut.review_mode = delta.review_mode;
+        state_mut.quiz_only_mode = delta.quiz_only_mode;
+        state_mut.shutdown_on_complete = delta.shutdown_on_complete;
+        state_mut.shutdown = delta.shutdown;
+        state_mut.started_at = delta.started_at;
+        state_mut.finished_at = delta.finished_at;
+        state_mut.exit_code = delta.exit_code;
+        state_mut.stage = delta.stage;
+        state_mut.course_index = delta.course_index;
+        state_mut.course_total = delta.course_total;
+        state_mut.current_course = delta.current_course;
+        state_mut.catalog_type = delta.catalog_type;
+        state_mut.current_lesson = delta.current_lesson;
+        state_mut.lesson_progress = delta.lesson_progress;
+        state_mut.mastery_total = delta.mastery_total;
+        state_mut.mastery_done = delta.mastery_done;
+        state_mut.mastery_percent = delta.mastery_percent;
+        state_mut.mastery_average = delta.mastery_average;
+        state_mut.progress_desc = delta.progress_desc;
+        state_mut.remaining_minutes = delta.remaining_minutes;
+        state_mut.course_elapsed_min = delta.course_elapsed_min;
+        state_mut.completed_lessons = delta.completed_lessons;
+        state_mut.needs_attention = delta.needs_attention;
+        state_mut.critical_failure = delta.critical_failure;
+        state_mut.critical_failure_reason = delta.critical_failure_reason;
+        state_mut.error_message = delta.error_message;
+        state_mut.log_file_path = delta.log_file_path;
+        state_mut.logs = full_logs;
+        state_mut.logs_truncated = delta.logs_truncated;
+        Some(OutgoingSseEvent::Full(ArcRunState(Arc::clone(state))))
     } else {
-        state.logs_truncated = state.logs_truncated || delta.logs_truncated;
-        let mut val = serde_json::from_str::<serde_json::Value>(payload).ok()?;
-        if let Some(obj) = val.as_object_mut() {
-            obj.insert("__delta".to_string(), serde_json::json!("state"));
-        }
-        Some(val)
+        state_mut.status.clone_from(&delta.status);
+        state_mut.mode.clone_from(&delta.mode);
+        state_mut.review_mode = delta.review_mode;
+        state_mut.quiz_only_mode = delta.quiz_only_mode;
+        state_mut.shutdown_on_complete = delta.shutdown_on_complete;
+        state_mut.shutdown.clone_from(&delta.shutdown);
+        state_mut.started_at = delta.started_at;
+        state_mut.finished_at = delta.finished_at;
+        state_mut.exit_code = delta.exit_code;
+        state_mut.stage.clone_from(&delta.stage);
+        state_mut.course_index = delta.course_index;
+        state_mut.course_total = delta.course_total;
+        state_mut.current_course.clone_from(&delta.current_course);
+        state_mut.catalog_type.clone_from(&delta.catalog_type);
+        state_mut.current_lesson.clone_from(&delta.current_lesson);
+        state_mut.lesson_progress = delta.lesson_progress;
+        state_mut.mastery_total = delta.mastery_total;
+        state_mut.mastery_done = delta.mastery_done;
+        state_mut.mastery_percent = delta.mastery_percent;
+        state_mut.mastery_average = delta.mastery_average;
+        state_mut.progress_desc.clone_from(&delta.progress_desc);
+        state_mut.remaining_minutes = delta.remaining_minutes;
+        state_mut.course_elapsed_min = delta.course_elapsed_min;
+        state_mut
+            .completed_lessons
+            .clone_from(&delta.completed_lessons);
+        state_mut.needs_attention.clone_from(&delta.needs_attention);
+        state_mut.critical_failure = delta.critical_failure;
+        state_mut
+            .critical_failure_reason
+            .clone_from(&delta.critical_failure_reason);
+        state_mut.error_message.clone_from(&delta.error_message);
+        state_mut.log_file_path.clone_from(&delta.log_file_path);
+        state_mut.logs_truncated = state_mut.logs_truncated || delta.logs_truncated;
+        delta.logs_truncated = state_mut.logs_truncated;
+        Some(OutgoingSseEvent::StateDelta(Box::new(OutgoingStateDelta {
+            delta: "state",
+            state: delta,
+        })))
     }
 }
 
+pub(super) fn apply_parsed_sse_event(
+    state: &mut Arc<RunState>,
+    parsed: ParsedSseEvent,
+) -> Option<OutgoingSseEvent> {
+    match parsed {
+        ParsedSseEvent::Snapshot(full) => apply_parsed_snapshot(state, *full),
+        ParsedSseEvent::LogDelta(delta) => apply_parsed_log_delta(state, delta),
+        ParsedSseEvent::StateDelta(delta) => apply_parsed_state_delta(state, *delta),
+    }
+}
+
+#[cfg(test)]
 pub(super) fn apply_sse_event(
     state: &mut RunState,
     event_name: &str,
     payload: &str,
 ) -> Option<serde_json::Value> {
-    match event_name {
-        "snapshot" => apply_snapshot_event(state, payload),
-        "log" => apply_log_delta_event(state, payload),
-        _ => apply_state_delta_event(state, payload),
-    }
+    let parsed = parse_sse_event(event_name, payload)?;
+    let mut arc_state = Arc::new(std::mem::take(state));
+    let out = apply_parsed_sse_event(&mut arc_state, parsed);
+    *state = Arc::try_unwrap(arc_state).unwrap_or_else(|a| (*a).clone());
+    out.and_then(|ev| serde_json::to_value(&ev).ok())
 }
 
-pub(super) fn run_sse_loop(
+fn process_sse_line(
+    line: &str,
+    current_event: &mut String,
+    inner: &Arc<Mutex<BackendInner>>,
+    generation: u64,
+    app: Option<&AppHandle>,
+) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        current_event.clear();
+        return true;
+    }
+    if trimmed.starts_with(':') {
+        return true;
+    }
+    if let Some(ev_name) = trimmed.strip_prefix("event:") {
+        current_event.clear();
+        current_event.push_str(ev_name.trim());
+        return true;
+    }
+    if let Some(json_str) = trimmed.strip_prefix("data:") {
+        let payload = json_str.trim();
+        let event_kind = if current_event.is_empty() {
+            "state"
+        } else {
+            current_event.as_str()
+        };
+        // 在锁外完成 JSON 反序列化，避免持有 self.inner 互斥锁阻塞前台状态读取
+        let Some(parsed) = parse_sse_event(event_kind, payload) else {
+            return true;
+        };
+        let outgoing = {
+            let mut guard = lock_unpoisoned(inner);
+            if guard.generation != generation {
+                return false;
+            }
+            apply_parsed_sse_event(&mut guard.last_state, parsed)
+        };
+        if let Some(ev) = outgoing {
+            emit_to_app(app, "autovisor-state", &ev);
+        }
+    }
+    true
+}
+
+pub(super) async fn run_sse_loop_async(
     inner: Arc<Mutex<BackendInner>>,
     ready_cvar: Arc<Condvar>,
-    client: reqwest::blocking::Client,
+    client: reqwest::Client,
     generation: u64,
     port: u16,
     token: String,
     app: Option<AppHandle>,
 ) {
     let url = format!("http://127.0.0.1:{port}/api/events");
-    let resp = match client.get(&url).header("X-Autovisor-Token", &token).send() {
+    let mut resp = match client
+        .get(&url)
+        .header("X-Autovisor-Token", &token)
+        .send()
+        .await
+    {
         Ok(r) if r.status().is_success() => r,
         _ => {
-            handle_sse_disconnect(&inner, &ready_cvar, generation, app.as_ref());
+            handle_sse_disconnect_async(&inner, &ready_cvar, generation, app.as_ref()).await;
             return;
         }
     };
 
-    let mut reader = BufReader::new(resp);
-    let mut line = String::new();
-    let mut current_event = String::new();
+    let mut pending = Vec::<u8>::with_capacity(4096);
+    let mut current_event = String::with_capacity(16);
+
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    current_event.clear();
-                    continue;
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                pending.extend_from_slice(&chunk);
+                let mut start = 0;
+                while let Some(rel_pos) = pending[start..].iter().position(|&b| b == b'\n') {
+                    let end = start + rel_pos;
+                    let line = String::from_utf8_lossy(&pending[start..end]);
+                    if !process_sse_line(&line, &mut current_event, &inner, generation, app.as_ref())
+                    {
+                        return;
+                    }
+                    start = end + 1;
                 }
-                if trimmed.starts_with(':') {
-                    continue;
+                if start > 0 {
+                    pending.drain(..start);
                 }
-                if let Some(ev_name) = trimmed.strip_prefix("event:") {
-                    current_event = ev_name.trim().to_string();
-                    continue;
-                }
-                if let Some(json_str) = trimmed.strip_prefix("data:") {
-                    let payload = json_str.trim();
-                    let event_kind = if current_event.is_empty() {
-                        "state"
-                    } else {
-                        current_event.as_str()
-                    };
-                    let outgoing = {
-                        let mut guard = lock_unpoisoned(&inner);
-                        if guard.generation != generation {
-                            return;
-                        }
-                        apply_sse_event(&mut guard.last_state, event_kind, payload)
-                    };
-                    if let Some(val) = outgoing {
-                        emit_to_app(app.as_ref(), "autovisor-state", &val);
+            }
+            Ok(None) => {
+                if !pending.is_empty() {
+                    let line = String::from_utf8_lossy(&pending);
+                    if !process_sse_line(&line, &mut current_event, &inner, generation, app.as_ref())
+                    {
+                        return;
                     }
                 }
+                break;
             }
             Err(_) => break,
         }
     }
 
-    handle_sse_disconnect(&inner, &ready_cvar, generation, app.as_ref());
+    handle_sse_disconnect_async(&inner, &ready_cvar, generation, app.as_ref()).await;
 }
 
-fn handle_sse_disconnect(
+async fn handle_sse_disconnect_async(
     inner: &Arc<Mutex<BackendInner>>,
     ready_cvar: &Arc<Condvar>,
     generation: u64,
@@ -258,10 +372,12 @@ fn handle_sse_disconnect(
         guard.port = None;
         guard.error = "内置学习引擎连接中断，下次启动任务时将自动重新拉起".to_string();
         if guard.last_state.status == "running" || guard.last_state.status == "stopping" {
-            guard.last_state.status = "error".to_string();
-            guard.last_state.stage = "连接中断".to_string();
-            guard.last_state.finished_at = Some(now_secs());
-            guard.last_state.error_message = guard.error.clone();
+            let err_msg = guard.error.clone();
+            let last = Arc::make_mut(&mut guard.last_state);
+            last.status = "error".to_string();
+            last.stage = "连接中断".to_string();
+            last.finished_at = Some(now_secs());
+            last.error_message = err_msg;
         }
         let child = guard.child.take();
         let stdin = guard.child_stdin.take();
@@ -274,15 +390,18 @@ fn handle_sse_disconnect(
                     backend_version: guard.backend_version.clone(),
                     error: guard.error.clone(),
                 },
-                guard.last_state.clone(),
+                ArcRunState(Arc::clone(&guard.last_state)),
             ),
             child,
             stdin,
             job,
         )
     };
-    // 先安全终止并回收旧子进程，再唤醒等待中的重启/就绪方，避免新旧进程并发占用 stderr 日志
-    reap_backend_process(child, stdin, job, Duration::from_secs(1));
+    // 在阻塞池安全终止并回收旧子进程，避免阻塞异步运行时工作线程
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        reap_backend_process(child, stdin, job, Duration::from_secs(1));
+    })
+    .await;
     ready_cvar.notify_all();
     emit_to_app(app, "autovisor-backend-status", &status_to_emit.0);
     emit_to_app(app, "autovisor-state", &status_to_emit.1);

@@ -30,8 +30,14 @@ pub(crate) fn now_epoch_secs() -> u64 {
 }
 
 pub(crate) fn is_zhihuishu_domain(domain: &str) -> bool {
-    let norm = domain.trim().trim_start_matches('.').to_ascii_lowercase();
-    norm == "zhihuishu.com" || norm.ends_with(".zhihuishu.com")
+    let norm = domain.trim().trim_start_matches('.');
+    if norm.eq_ignore_ascii_case("zhihuishu.com") {
+        return true;
+    }
+    const SUFFIX: &str = ".zhihuishu.com";
+    norm.len() > SUFFIX.len()
+        && norm.is_char_boundary(norm.len() - SUFFIX.len())
+        && norm[norm.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
 }
 
 pub(crate) fn is_login_url(url: &str) -> bool {
@@ -140,7 +146,7 @@ pub(crate) fn merge_cookies(
     }
     let mut out = base.to_vec();
     for upd in updates {
-        let upd_domain = upd.domain.trim().to_ascii_lowercase();
+        let upd_domain = upd.domain.trim();
         let upd_path = if upd.path.is_empty() {
             "/"
         } else {
@@ -148,7 +154,7 @@ pub(crate) fn merge_cookies(
         };
         if let Some(slot) = out.iter_mut().find(|c| {
             c.name == upd.name
-                && c.domain.trim().to_ascii_lowercase() == upd_domain
+                && c.domain.trim().eq_ignore_ascii_case(upd_domain)
                 && (if c.path.is_empty() {
                     "/"
                 } else {

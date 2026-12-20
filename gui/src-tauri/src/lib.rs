@@ -59,7 +59,7 @@ pub(crate) fn spawn_cleanup_and_exit(
 }
 
 pub(crate) fn data_dir() -> PathBuf {
-    resolve_app_paths().data_dir
+    resolve_app_paths().data_dir.clone()
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -73,7 +73,7 @@ fn show_main_window(app: &AppHandle) {
 pub fn run() {
     let backend = Arc::new(BackendManager::new());
     let zhs_session = Arc::new(ZhsSessionManager::new());
-    let close_gate = Arc::new(CloseGate::default());
+    let close_gate = Arc::new(CloseGate::with_action(load_close_action()));
     let exit_cleaned = Arc::new(AtomicBool::new(false));
 
     let backend_for_setup = Arc::clone(&backend);
@@ -141,7 +141,7 @@ pub fn run() {
         })
         .on_window_event(move |window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let action = load_close_action();
+                let action = gate_for_window.cached_action();
                 match gate_for_window.on_close_requested(action) {
                     CloseDecision::Allow => {
                         api.prevent_close();

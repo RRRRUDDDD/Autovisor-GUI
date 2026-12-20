@@ -10,14 +10,21 @@ use std::sync::Arc;
 use tauri::{Manager, State};
 
 #[tauri::command]
-pub fn set_close_behavior(
+pub async fn set_close_behavior(
     state: State<'_, AppState>,
     behavior: String,
 ) -> Result<RuntimeInfo, AppError> {
     let action = CloseAction::parse(&behavior)
         .ok_or_else(|| AppError::validation("不支持的关闭行为选项"))?;
-    save_close_action(action).map_err(AppError::Config)?;
-    Ok(runtime::get_runtime_info(&state.backend.status()))
+    let gate = Arc::clone(&state.close_gate);
+    let backend_status = state.backend.status();
+    tauri::async_runtime::spawn_blocking(move || -> Result<RuntimeInfo, AppError> {
+        save_close_action(action)?;
+        gate.set_cached_action(action);
+        Ok(runtime::get_runtime_info(&backend_status))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("保存关闭行为异常: {e}")))?
 }
 
 #[tauri::command]
@@ -26,7 +33,7 @@ pub fn close_prompt_shown(state: State<'_, AppState>, prompt_id: u64) -> bool {
 }
 
 #[tauri::command]
-pub fn close_choice(
+pub async fn close_choice(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     action: String,
@@ -39,10 +46,24 @@ pub fn close_choice(
     };
     state.close_gate.resolve();
     let Some(close_action) = parsed else {
-        return Ok(runtime::get_runtime_info(&state.backend.status()));
+        let backend_status = state.backend.status();
+        return tauri::async_runtime::spawn_blocking(move || {
+            runtime::get_runtime_info(&backend_status)
+        })
+        .await
+        .map_err(|e| AppError::internal(format!("获取运行信息异常: {e}")));
     };
     let saved = if remember {
-        save_close_action(close_action)
+        let gate = Arc::clone(&state.close_gate);
+        tauri::async_runtime::spawn_blocking(move || {
+            let res = save_close_action(close_action);
+            if res.is_ok() {
+                gate.set_cached_action(close_action);
+            }
+            res
+        })
+        .await
+        .map_err(|e| AppError::internal(format!("保存关闭行为异常: {e}")))?
     } else {
         Ok(())
     };
@@ -62,44 +83,51 @@ pub fn close_choice(
             );
         }
     }
-    saved.map_err(AppError::Config)?;
-    Ok(runtime::get_runtime_info(&state.backend.status()))
+    saved?;
+    let backend_status = state.backend.status();
+    tauri::async_runtime::spawn_blocking(move || runtime::get_runtime_info(&backend_status))
+        .await
+        .map_err(|e| AppError::internal(format!("获取运行信息异常: {e}")))
 }
 
 #[tauri::command]
-pub fn pick_browser_exe() -> Option<String> {
+pub async fn pick_browser_exe() -> Option<String> {
     #[cfg(windows)]
     {
-        rfd::FileDialog::new()
+        rfd::AsyncFileDialog::new()
             .set_title("选择浏览器可执行文件 (msedge.exe / chrome.exe)")
             .add_filter("可执行文件", &["exe"])
             .pick_file()
-            .map(|p| p.to_string_lossy().to_string())
+            .await
+            .map(|h| h.path().to_string_lossy().to_string())
     }
     #[cfg(not(windows))]
     {
-        rfd::FileDialog::new()
+        rfd::AsyncFileDialog::new()
             .set_title("选择浏览器可执行文件")
             .pick_file()
-            .map(|p| p.to_string_lossy().to_string())
+            .await
+            .map(|h| h.path().to_string_lossy().to_string())
     }
 }
 
 #[tauri::command]
-pub fn pick_cookie_file() -> Option<String> {
-    rfd::FileDialog::new()
+pub async fn pick_cookie_file() -> Option<String> {
+    rfd::AsyncFileDialog::new()
         .set_title("选择要导入的智慧树 Cookie JSON 文件")
         .add_filter("JSON 文件", &["json"])
         .pick_file()
-        .map(|p| p.to_string_lossy().to_string())
+        .await
+        .map(|h| h.path().to_string_lossy().to_string())
 }
 
 #[tauri::command]
-pub fn pick_directory() -> Option<String> {
-    rfd::FileDialog::new()
+pub async fn pick_directory() -> Option<String> {
+    rfd::AsyncFileDialog::new()
         .set_title("选择保存二维码图片的文件夹")
         .pick_folder()
-        .map(|p| p.to_string_lossy().to_string())
+        .await
+        .map(|h| h.path().to_string_lossy().to_string())
 }
 
 const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
@@ -224,6 +252,17 @@ pub(crate) fn validate_open_url(raw: &str) -> Result<String, String> {
     Ok(parsed.as_str().to_string())
 }
 
+#[cfg(unix)]
+fn spawn_and_reap(cmd: &mut Command, err_prefix: &str) -> Result<(), AppError> {
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AppError::io(format!("{err_prefix}: {e}")))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 #[tauri::command]
 pub fn open_path(target: String) -> Result<(), AppError> {
     let base_dir = data_dir();
@@ -235,27 +274,28 @@ pub fn open_path(target: String) -> Result<(), AppError> {
     let open_target = canonical;
 
     #[cfg(windows)]
-    let mut cmd = {
-        let mut c = Command::new("explorer");
-        c.arg(&open_target);
-        c
-    };
+    {
+        let mut cmd = Command::new("explorer");
+        cmd.arg(&open_target);
+        configure_hidden_command(&mut cmd);
+        cmd.spawn()
+            .map_err(|e| AppError::io(format!("打开路径失败: {e}")))?;
+        Ok(())
+    }
     #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = Command::new("open");
-        c.arg(&open_target);
-        c
-    };
+    {
+        let mut cmd = Command::new("open");
+        cmd.arg(&open_target);
+        configure_hidden_command(&mut cmd);
+        spawn_and_reap(&mut cmd, "打开路径失败")
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
-    let mut cmd = {
-        let mut c = Command::new("xdg-open");
-        c.arg(&open_target);
-        c
-    };
-    configure_hidden_command(&mut cmd);
-    cmd.spawn()
-        .map_err(|e| AppError::io(format!("打开路径失败: {e}")))?;
-    Ok(())
+    {
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(&open_target);
+        configure_hidden_command(&mut cmd);
+        spawn_and_reap(&mut cmd, "打开路径失败")
+    }
 }
 
 #[tauri::command]
@@ -293,18 +333,14 @@ pub fn open_url(url: String) -> Result<(), AppError> {
         let mut cmd = Command::new("open");
         cmd.arg(&validated);
         configure_hidden_command(&mut cmd);
-        cmd.spawn()
-            .map_err(|e| AppError::io(format!("打开网页失败: {e}")))?;
-        Ok(())
+        spawn_and_reap(&mut cmd, "打开网页失败")
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let mut cmd = Command::new("xdg-open");
         cmd.arg(&validated);
         configure_hidden_command(&mut cmd);
-        cmd.spawn()
-            .map_err(|e| AppError::io(format!("打开网页失败: {e}")))?;
-        Ok(())
+        spawn_and_reap(&mut cmd, "打开网页失败")
     }
     #[cfg(not(any(windows, unix)))]
     {

@@ -9,6 +9,7 @@ use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use winreg::RegKey;
 
 static BROWSER_CACHE: OnceLock<Mutex<Option<Vec<DetectedBrowser>>>> = OnceLock::new();
+static BROWSER_SCAN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 pub fn detect_installed_browsers() -> Vec<DetectedBrowser> {
     let cache = BROWSER_CACHE.get_or_init(|| Mutex::new(None));
@@ -17,10 +18,27 @@ pub fn detect_installed_browsers() -> Vec<DetectedBrowser> {
             return list.clone();
         }
     }
-    refresh_installed_browsers()
+    let _scan_guard = BROWSER_SCAN_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Ok(guard) = cache.lock() {
+        if let Some(ref list) = *guard {
+            return list.clone();
+        }
+    }
+    let scanned = scan_installed_browsers();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some(scanned.clone());
+    }
+    scanned
 }
 
 pub fn refresh_installed_browsers() -> Vec<DetectedBrowser> {
+    let _scan_guard = BROWSER_SCAN_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let scanned = scan_installed_browsers();
     let cache = BROWSER_CACHE.get_or_init(|| Mutex::new(None));
     if let Ok(mut guard) = cache.lock() {
@@ -89,9 +107,13 @@ fn push_if_valid(
     driver: &str,
     path: PathBuf,
     source: &str,
-) {
+) -> bool {
+    let raw_key = path.to_string_lossy().to_ascii_lowercase();
+    if seen.contains(&raw_key) {
+        return false;
+    }
     if !path.is_file() {
-        return;
+        return false;
     }
     let canonical = fs::canonicalize(&path).unwrap_or(path);
     let mut display = canonical.to_string_lossy().to_string();
@@ -99,7 +121,10 @@ fn push_if_valid(
         display = stripped.to_string();
     }
     let key = display.to_ascii_lowercase();
-    if seen.insert(key) {
+    if seen.insert(key.clone()) {
+        if raw_key != key {
+            seen.insert(raw_key);
+        }
         out.push(DetectedBrowser {
             id: id.to_string(),
             name: name.to_string(),
@@ -108,28 +133,21 @@ fn push_if_valid(
             source: source.to_string(),
             recommended: false,
         });
+        return true;
     }
+    false
 }
 
-#[cfg(windows)]
-fn env_paths(var: &str, rels: &[&str]) -> Vec<PathBuf> {
-    let Ok(base) = std::env::var(var) else {
-        return Vec::new();
-    };
-    if base.trim().is_empty() {
-        return Vec::new();
-    }
-    let root = PathBuf::from(base);
-    rels.iter().map(|rel| root.join(rel)).collect()
+fn parse_chromium_revision(path: &Path) -> u64 {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|n| n.strip_prefix("chromium-"))
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0)
 }
 
-#[cfg(windows)]
-fn discover_playwright_chromium() -> Vec<PathBuf> {
+fn discover_playwright_chromium_in(pw_dir: PathBuf, subpaths: &[&str]) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    let Ok(local) = std::env::var("LOCALAPPDATA") else {
-        return found;
-    };
-    let pw_dir = PathBuf::from(local).join("ms-playwright");
     let Ok(entries) = fs::read_dir(pw_dir) else {
         return found;
     };
@@ -144,13 +162,13 @@ fn discover_playwright_chromium() -> Vec<PathBuf> {
                     .unwrap_or(false)
         })
         .collect();
-    dirs.sort();
-    dirs.reverse();
+    dirs.sort_by(|a, b| {
+        parse_chromium_revision(b)
+            .cmp(&parse_chromium_revision(a))
+            .then_with(|| b.cmp(a))
+    });
     for dir in dirs {
-        for sub in [
-            r"chrome-win\chrome.exe",
-            r"chrome-win64\chrome.exe",
-        ] {
+        for sub in subpaths {
             let candidate = dir.join(sub);
             if candidate.is_file() {
                 found.push(candidate);
@@ -158,6 +176,26 @@ fn discover_playwright_chromium() -> Vec<PathBuf> {
         }
     }
     found
+}
+
+#[cfg(windows)]
+fn non_empty_env_dir(var: &str) -> Option<PathBuf> {
+    std::env::var(var)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+#[cfg(windows)]
+fn discover_playwright_chromium(local_appdata: Option<&Path>) -> Vec<PathBuf> {
+    let Some(local) = local_appdata else {
+        return Vec::new();
+    };
+    discover_playwright_chromium_in(
+        local.join("ms-playwright"),
+        &[r"chrome-win\chrome.exe", r"chrome-win64\chrome.exe"],
+    )
 }
 
 /// Automatically scans the local device for Chromium-based browsers
@@ -264,10 +302,15 @@ fn scan_installed_browsers() -> Vec<DetectedBrowser> {
         },
     ];
 
+    let pf_x86 = non_empty_env_dir("ProgramFiles(x86)");
+    let pf = non_empty_env_dir("ProgramFiles");
+    let local_appdata = non_empty_env_dir("LOCALAPPDATA");
+
     for spec in specs {
+        let mut found_for_spec = false;
         if let Some(exe_name) = spec.app_path_exe {
             if let Some(path) = find_via_registry(exe_name) {
-                push_if_valid(
+                if push_if_valid(
                     &mut out,
                     &mut seen,
                     spec.id,
@@ -275,27 +318,42 @@ fn scan_installed_browsers() -> Vec<DetectedBrowser> {
                     spec.driver,
                     path,
                     "registry",
-                );
+                ) {
+                    found_for_spec = true;
+                }
             }
         }
-        for path in env_paths("ProgramFiles(x86)", spec.program_files_x86)
-            .into_iter()
-            .chain(env_paths("ProgramFiles", spec.program_files))
-            .chain(env_paths("LOCALAPPDATA", spec.local_appdata))
-        {
-            push_if_valid(
-                &mut out,
-                &mut seen,
-                spec.id,
-                spec.name,
-                spec.driver,
-                path,
-                "standard",
-            );
+        if found_for_spec {
+            continue;
+        }
+        for (base_opt, rels) in [
+            (&pf_x86, spec.program_files_x86),
+            (&pf, spec.program_files),
+            (&local_appdata, spec.local_appdata),
+        ] {
+            if let Some(base) = base_opt {
+                for rel in rels {
+                    if push_if_valid(
+                        &mut out,
+                        &mut seen,
+                        spec.id,
+                        spec.name,
+                        spec.driver,
+                        base.join(rel),
+                        "standard",
+                    ) {
+                        found_for_spec = true;
+                        break;
+                    }
+                }
+                if found_for_spec {
+                    break;
+                }
+            }
         }
     }
 
-    for path in discover_playwright_chromium() {
+    for path in discover_playwright_chromium(local_appdata.as_deref()) {
         push_if_valid(
             &mut out,
             &mut seen,
@@ -315,43 +373,20 @@ fn scan_installed_browsers() -> Vec<DetectedBrowser> {
 
 #[cfg(target_os = "macos")]
 fn discover_playwright_chromium_macos() -> Vec<PathBuf> {
-    let mut found = Vec::new();
     let Ok(home) = std::env::var("HOME") else {
-        return found;
+        return Vec::new();
     };
-    let pw_dir = PathBuf::from(home)
-        .join("Library")
-        .join("Caches")
-        .join("ms-playwright");
-    let Ok(entries) = fs::read_dir(pw_dir) else {
-        return found;
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_dir()
-                && p.file_name()
-                    .and_then(|s| s.to_str())
-                    .map(|n| n.starts_with("chromium-"))
-                    .unwrap_or(false)
-        })
-        .collect();
-    dirs.sort();
-    dirs.reverse();
-    for dir in dirs {
-        for sub in [
+    discover_playwright_chromium_in(
+        PathBuf::from(home)
+            .join("Library")
+            .join("Caches")
+            .join("ms-playwright"),
+        &[
             "chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium",
             "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
             "chrome-mac-x64/Chromium.app/Contents/MacOS/Chromium",
-        ] {
-            let candidate = dir.join(sub);
-            if candidate.is_file() {
-                found.push(candidate);
-            }
-        }
-    }
-    found
+        ],
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -436,36 +471,13 @@ fn find_in_path(bin_name: &str) -> Option<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn discover_playwright_chromium_linux() -> Vec<PathBuf> {
-    let mut found = Vec::new();
     let Ok(home) = std::env::var("HOME") else {
-        return found;
+        return Vec::new();
     };
-    let pw_dir = PathBuf::from(home).join(".cache").join("ms-playwright");
-    let Ok(entries) = fs::read_dir(pw_dir) else {
-        return found;
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_dir()
-                && p.file_name()
-                    .and_then(|s| s.to_str())
-                    .map(|n| n.starts_with("chromium-"))
-                    .unwrap_or(false)
-        })
-        .collect();
-    dirs.sort();
-    dirs.reverse();
-    for dir in dirs {
-        for sub in ["chrome-linux/chrome", "chrome-linux64/chrome"] {
-            let candidate = dir.join(sub);
-            if candidate.is_file() {
-                found.push(candidate);
-            }
-        }
-    }
-    found
+    discover_playwright_chromium_in(
+        PathBuf::from(home).join(".cache").join("ms-playwright"),
+        &["chrome-linux/chrome", "chrome-linux64/chrome"],
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -731,5 +743,26 @@ mod tests {
             resolve_browser_choice("Chrome", r"C:\Edge\msedge.exe", &detected).unwrap();
         assert_eq!(resolved.0, "Chrome");
         assert_eq!(resolved.1, r"C:\Chrome\chrome.exe");
+    }
+
+    #[test]
+    fn sorts_playwright_chromium_revisions_numerically_descending() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("autovisor_pw_rev_{nanos}"));
+        for rev in ["chromium-999", "chromium-1200", "chromium-1050"] {
+            let bin = root.join(rev).join("chrome");
+            fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            fs::write(&bin, b"stub").unwrap();
+        }
+        let found = discover_playwright_chromium_in(root.clone(), &["chrome"]);
+        let revs: Vec<u64> = found
+            .iter()
+            .map(|p| parse_chromium_revision(p.parent().unwrap()))
+            .collect();
+        assert_eq!(revs, vec![1200, 1050, 999]);
+        let _ = fs::remove_dir_all(&root);
     }
 }

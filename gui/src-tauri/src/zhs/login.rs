@@ -11,7 +11,7 @@ use super::session::{
     LoginRequest, SessionResult, ZhsSessionManager,
 };
 use crate::backend::BackendManager;
-use crate::config::load_config_from_dir;
+use crate::config::{load_config_from_dir, AutovisorConfig};
 use crate::credentials::{self, PHONE_PASSWORD_KEY, STUDENT_PASSWORD_KEY};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -33,6 +33,40 @@ struct PreparedLogin {
     auto_captcha: bool,
     effective_proxy: String,
     saved_cookies: Option<Vec<PlaywrightCookie>>,
+    loaded_cfg: Option<AutovisorConfig>,
+}
+
+/// RAII 守卫：确保 `execute_zhs_login` 任意早退路径均会释放 `ZhsSessionManager` 的活跃会话。
+struct SessionAttemptGuard<'a> {
+    manager: &'a ZhsSessionManager,
+    session_id: u64,
+    active: bool,
+}
+
+impl<'a> SessionAttemptGuard<'a> {
+    fn new(manager: &'a ZhsSessionManager, session_id: u64) -> Self {
+        Self {
+            manager,
+            session_id,
+            active: true,
+        }
+    }
+
+    fn finish_with_child(&mut self, child: Option<&mut Child>) {
+        if self.active {
+            self.active = false;
+            self.manager.finish_with_child(self.session_id, child);
+        }
+    }
+}
+
+impl Drop for SessionAttemptGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.active = false;
+            self.manager.finish_with_child(self.session_id, None);
+        }
+    }
 }
 
 enum FastCookieSync {
@@ -69,7 +103,10 @@ fn prepare_login_inputs(base_dir: &Path, req: &LoginRequest) -> Result<PreparedL
     let effective_proxy = if !req.proxy.trim().is_empty() {
         req.proxy.trim().to_string()
     } else {
-        loaded_cfg.map(|c| c.proxy).unwrap_or_default()
+        loaded_cfg
+            .as_ref()
+            .map(|c| c.proxy.clone())
+            .unwrap_or_default()
     };
     let saved_cookies = if is_cookie_mode {
         Some(load_saved_cookies(base_dir)?)
@@ -82,6 +119,7 @@ fn prepare_login_inputs(base_dir: &Path, req: &LoginRequest) -> Result<PreparedL
         auto_captcha,
         effective_proxy,
         saved_cookies,
+        loaded_cfg,
     })
 }
 
@@ -91,7 +129,7 @@ fn try_fast_cookie_api_sync(
     base_dir: &Path,
     req: &LoginRequest,
     existing_cookies: &[PlaywrightCookie],
-    effective_proxy: &str,
+    prepared: &mut PreparedLogin,
     cancel_flag: &AtomicBool,
 ) -> Result<FastCookieSync, String> {
     emit_status(
@@ -100,7 +138,12 @@ fn try_fast_cookie_api_sync(
         "正在校验登录状态并同步智慧树课程队列...",
         false,
     );
-    let api_result = fetch_courses_via_backend_api(app, backend, existing_cookies, effective_proxy);
+    let api_result = fetch_courses_via_backend_api(
+        app,
+        backend,
+        existing_cookies,
+        &prepared.effective_proxy,
+    );
     if cancel_flag.load(Ordering::SeqCst) {
         return Err("已取消操作".to_string());
     }
@@ -108,9 +151,13 @@ fn try_fast_cookie_api_sync(
         if api_res.session_valid {
             let merged_cookies = merge_cookies(existing_cookies, &api_res.cookies);
             if !api_res.courses.is_empty() {
-                let browser_override = resolve_session_browser(base_dir, &req.browser_exe)
-                    .ok()
-                    .map(|(d, exe, _)| (d, exe));
+                let browser_override = resolve_session_browser(
+                    base_dir,
+                    &req.browser_exe,
+                    prepared.loaded_cfg.as_ref(),
+                )
+                .ok()
+                .map(|(d, exe, _)| (d, exe));
                 let result = finalize_session_result(
                     app,
                     base_dir,
@@ -122,6 +169,7 @@ fn try_fast_cookie_api_sync(
                         discovered_courses: api_res.courses,
                         detected_name: api_res.display_name,
                         detected_school: api_res.school_name,
+                        loaded_cfg: prepared.loaded_cfg.take(),
                     },
                 )?;
                 return Ok(FastCookieSync::Completed(result));
@@ -558,6 +606,7 @@ fn run_cdp_login_and_sync(
             discovered_courses,
             detected_name,
             detected_school,
+            loaded_cfg: ctx.prepared.loaded_cfg.clone(),
         },
     )
 }
@@ -572,17 +621,18 @@ pub fn execute_zhs_login(
     load_saved_password_if_requested(base_dir, &mut req)?;
 
     let (session_id, cancel_flag) = manager.start_attempt();
-    let prepared = prepare_login_inputs(base_dir, &req)?;
+    let mut attempt_guard = SessionAttemptGuard::new(manager, session_id);
+    let mut prepared = prepare_login_inputs(base_dir, &req)?;
 
     let mut valid_api_fallback: Option<(ApiCoursesResponse, Vec<PlaywrightCookie>)> = None;
-    if let Some(ref existing_cookies) = prepared.saved_cookies {
+    if let Some(existing_cookies) = prepared.saved_cookies.clone() {
         match try_fast_cookie_api_sync(
             app,
             backend,
             base_dir,
             &req,
-            existing_cookies,
-            &prepared.effective_proxy,
+            &existing_cookies,
+            &mut prepared,
             &cancel_flag,
         )? {
             FastCookieSync::Completed(result) => return Ok(result),
@@ -594,7 +644,7 @@ pub fn execute_zhs_login(
     }
 
     let (driver, browser_exe, browser_name) =
-        match resolve_session_browser(base_dir, &req.browser_exe) {
+        match resolve_session_browser(base_dir, &req.browser_exe, prepared.loaded_cfg.as_ref()) {
             Ok(resolved) => resolved,
             Err(err) => {
                 if let Some((api_res, merged_cookies)) = valid_api_fallback {
@@ -609,6 +659,7 @@ pub fn execute_zhs_login(
                             discovered_courses: api_res.courses,
                             detected_name: api_res.display_name,
                             detected_school: api_res.school_name,
+                            loaded_cfg: prepared.loaded_cfg.take(),
                         },
                     );
                 }
@@ -655,7 +706,7 @@ pub fn execute_zhs_login(
     };
     let result = run_cdp_login_and_sync(&ctx, &mut child);
 
-    manager.finish_with_child(session_id, Some(&mut child));
+    attempt_guard.finish_with_child(Some(&mut child));
     if child.try_wait().ok().flatten().is_none() {
         let _ = child.kill();
         let _ = child.wait();
@@ -673,6 +724,7 @@ pub fn execute_zhs_login(
                     discovered_courses: api_res.courses,
                     detected_name: api_res.display_name,
                     detected_school: api_res.school_name,
+                    loaded_cfg: prepared.loaded_cfg.take(),
                 },
             );
         }

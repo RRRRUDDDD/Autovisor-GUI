@@ -177,9 +177,17 @@ pub(super) fn emit_status(app: &AppHandle, phase: &str, message: &str, needs_act
 pub(super) fn resolve_session_browser(
     base_dir: &Path,
     requested_exe: &str,
+    loaded_cfg: Option<&AutovisorConfig>,
 ) -> Result<(String, String, String), String> {
     let detected = detect_installed_browsers();
-    let cfg = load_config_from_dir(base_dir).unwrap_or_default();
+    let fallback_cfg;
+    let cfg = match loaded_cfg {
+        Some(c) => c,
+        None => {
+            fallback_cfg = load_config_from_dir(base_dir).unwrap_or_default();
+            &fallback_cfg
+        }
+    };
     let preferred_exe = if !requested_exe.trim().is_empty() {
         requested_exe.trim()
     } else {
@@ -217,8 +225,12 @@ pub(super) fn merge_and_save_session_config(
     req: &LoginRequest,
     browser_override: Option<(String, String)>,
     discovered_courses: Vec<CourseItem>,
+    loaded_cfg: Option<AutovisorConfig>,
 ) -> Result<AutovisorConfig, String> {
-    let mut cfg = load_config_from_dir(base_dir)?;
+    let mut cfg = match loaded_cfg {
+        Some(c) => c,
+        None => load_config_from_dir(base_dir)?,
+    };
     if let Some((driver, browser_exe)) = browser_override {
         cfg.driver = driver;
         cfg.exe_path = browser_exe;
@@ -272,6 +284,7 @@ pub(super) struct FinalizeSessionInput<'a> {
     pub discovered_courses: Vec<CourseItem>,
     pub detected_name: String,
     pub detected_school: String,
+    pub loaded_cfg: Option<AutovisorConfig>,
 }
 
 fn build_session_profile(
@@ -406,12 +419,18 @@ pub(super) fn finalize_session_result(
         discovered_courses,
         detected_name,
         detected_school,
+        loaded_cfg,
     } = input;
 
     save_cookies_atomic(base_dir, cookies)?;
 
-    let saved_cfg =
-        merge_and_save_session_config(base_dir, req, browser_override, discovered_courses)?;
+    let saved_cfg = merge_and_save_session_config(
+        base_dir,
+        req,
+        browser_override,
+        discovered_courses,
+        loaded_cfg,
+    )?;
 
     let mut profile_out: Option<SessionProfile> = None;
     let _ = update_prefs(|prefs| {

@@ -131,8 +131,20 @@ struct LlmProviderCatalog {
 fn llm_provider_catalog() -> &'static LlmProviderCatalog {
     static CATALOG: OnceLock<LlmProviderCatalog> = OnceLock::new();
     CATALOG.get_or_init(|| {
-        serde_json::from_str::<LlmProviderCatalog>(LLM_PROVIDERS_JSON)
-            .expect("embedded resources/llm_providers.json must be valid JSON")
+        let mut catalog = serde_json::from_str::<LlmProviderCatalog>(LLM_PROVIDERS_JSON)
+            .expect("embedded resources/llm_providers.json must be valid JSON");
+        for fmt in &mut catalog.api_formats {
+            fmt.id = fmt.id.to_ascii_lowercase();
+        }
+        for prov in &mut catalog.providers {
+            for host in &mut prov.match_hosts {
+                *host = host.to_ascii_lowercase();
+            }
+            for fmt in &mut prov.match_formats {
+                *fmt = fmt.to_ascii_lowercase();
+            }
+        }
+        catalog
     })
 }
 
@@ -168,20 +180,12 @@ pub fn infer_llm_provider(api_base: &str, api_format: &str) -> String {
     let fmt = api_format.trim().to_ascii_lowercase();
     let catalog = llm_provider_catalog();
     for prov in &catalog.providers {
-        if prov
-            .match_hosts
-            .iter()
-            .any(|h| base.contains(&h.to_ascii_lowercase()))
-        {
+        if prov.match_hosts.iter().any(|h| base.contains(h.as_str())) {
             return prov.id.clone();
         }
     }
     for prov in &catalog.providers {
-        if prov
-            .match_formats
-            .iter()
-            .any(|f| fmt == f.to_ascii_lowercase())
-        {
+        if prov.match_formats.iter().any(|f| fmt == f.as_str()) {
             return prov.id.clone();
         }
     }

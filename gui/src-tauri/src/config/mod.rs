@@ -5,7 +5,10 @@ pub mod storage;
 
 pub use llm::LlmConfig;
 pub use model::{merge_discovered_courses, AutovisorConfig, CourseItem};
-pub use storage::{load_config_from_dir, save_config_to_dir, write_file_atomic};
+pub use storage::{
+    has_enabled_course_in_dir, load_config_from_dir, load_proxy_from_dir, save_config_to_dir,
+    write_file_atomic,
+};
 
 #[cfg(test)]
 mod tests {

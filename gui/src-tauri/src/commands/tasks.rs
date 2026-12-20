@@ -1,5 +1,5 @@
 use crate::backend::RunState;
-use crate::config::load_config_from_dir;
+use crate::config::has_enabled_course_in_dir;
 use crate::error::AppError;
 use crate::{data_dir, AppState};
 use std::path::PathBuf;
@@ -16,8 +16,11 @@ pub async fn start_autovisor(
     state: State<'_, AppState>,
 ) -> Result<RunState, AppError> {
     let base_dir = data_dir();
-    let cfg = load_config_from_dir(&base_dir).map_err(AppError::Config)?;
-    let has_enabled = cfg.courses.iter().any(|c| c.enabled);
+    let has_enabled = tauri::async_runtime::spawn_blocking(move || {
+        has_enabled_course_in_dir(&base_dir).map_err(AppError::Config)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("校验课程配置异常: {e}")))??;
     if !has_enabled {
         return Err(AppError::validation("请至少勾选一门课程后再开始刷课"));
     }
@@ -57,11 +60,20 @@ pub async fn run_diagnostic(
             trimmed.to_string()
         }
         "import_cookies" => {
-            let trimmed = target.trim();
-            if trimmed.is_empty() || !PathBuf::from(trimmed).is_file() {
+            let trimmed = target.trim().to_string();
+            if trimmed.is_empty() {
                 return Err(AppError::validation("所选 Cookie JSON 文件不存在"));
             }
-            trimmed.to_string()
+            let check_path = trimmed.clone();
+            let exists = tauri::async_runtime::spawn_blocking(move || {
+                PathBuf::from(check_path).is_file()
+            })
+            .await
+            .unwrap_or(false);
+            if !exists {
+                return Err(AppError::validation("所选 Cookie JSON 文件不存在"));
+            }
+            trimmed
         }
         _ => return Err(AppError::validation(format!("未知诊断类型: {kind}"))),
     };
@@ -120,9 +132,11 @@ pub(crate) fn read_course_mastery_file(path: &std::path::Path) -> serde_json::Va
 
 /// 读取本地记录的每门课掌握度结果(GUI 课程卡片用于区分"资源完成"和"真正完成")
 #[tauri::command]
-pub fn get_course_mastery() -> Result<serde_json::Value, AppError> {
+pub async fn get_course_mastery() -> Result<serde_json::Value, AppError> {
     let path = data_dir().join("data").join("course_mastery.json");
-    Ok(read_course_mastery_file(&path))
+    tauri::async_runtime::spawn_blocking(move || read_course_mastery_file(&path))
+        .await
+        .map_err(|e| AppError::internal(format!("读取课程掌握度失败: {e}")))
 }
 
 #[cfg(test)]

@@ -18,7 +18,6 @@ pub struct BackendManager {
     lifecycle_lock: Mutex<()>,
     api_client: reqwest::blocking::Client,
     async_api_client: reqwest::Client,
-    sse_client: reqwest::blocking::Client,
 }
 
 impl Default for BackendManager {
@@ -36,18 +35,12 @@ impl BackendManager {
             .build()
             .expect("failed to build loopback api client");
 
+        // 不设全局请求总超时，以便复用于长连接 SSE；普通接口通过单次请求 .timeout() 控制
         let async_api_client = reqwest::Client::builder()
             .no_proxy()
             .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(15))
             .build()
             .expect("failed to build async loopback api client");
-
-        let sse_client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .connect_timeout(Duration::from_secs(3))
-            .build()
-            .expect("failed to build loopback sse client");
 
         Self {
             inner: Arc::new(Mutex::new(BackendInner {
@@ -61,14 +54,13 @@ impl BackendManager {
                 child: None,
                 child_stdin: None,
                 job: None,
-                last_state: RunState::default(),
+                last_state: Arc::new(RunState::default()),
                 shutting_down: false,
             })),
             ready_cvar: Arc::new(Condvar::new()),
             lifecycle_lock: Mutex::new(()),
             api_client,
             async_api_client,
-            sse_client,
         }
     }
 
@@ -84,7 +76,7 @@ impl BackendManager {
 
     pub fn snapshot(&self) -> RunState {
         let guard = lock_unpoisoned(&self.inner);
-        guard.last_state.clone()
+        (*guard.last_state).clone()
     }
 }
 
@@ -96,6 +88,7 @@ mod tests {
     };
     use super::sse::{apply_sse_event, is_stale_state_snapshot};
     use super::{lock_unpoisoned, BackendManager, LogEntry, RunState};
+    use std::collections::VecDeque;
     use std::io::Cursor;
     use std::sync::{Arc, Mutex};
     use std::thread;
@@ -369,7 +362,7 @@ mod tests {
             revision: 5,
             status: "running".to_string(),
             started_at: Some(100.0),
-            logs: vec![
+            logs: VecDeque::from(vec![
                 LogEntry {
                     seq: 1,
                     timestamp: 100.0,
@@ -382,7 +375,7 @@ mod tests {
                     level: "info".to_string(),
                     message: "course".to_string(),
                 },
-            ],
+            ]),
             ..Default::default()
         };
 
@@ -392,12 +385,12 @@ mod tests {
             revision: 1,
             status: "running".to_string(),
             started_at: Some(100.0),
-            logs: vec![LogEntry {
+            logs: VecDeque::from(vec![LogEntry {
                 seq: 1,
                 timestamp: 100.0,
                 level: "info".to_string(),
                 message: "boot".to_string(),
-            }],
+            }]),
             ..Default::default()
         };
         assert!(is_stale_state_snapshot(&current, &stale));

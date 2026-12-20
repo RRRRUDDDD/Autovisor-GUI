@@ -3,7 +3,7 @@ use super::process::{
     send_auth_handshake, spawn_stderr_drain, spawn_stdout_handshake_reader, StderrCapture,
     STDERR_EXCERPT_WAIT,
 };
-use super::sse::run_sse_loop;
+use super::sse::run_sse_loop_async;
 use super::types::{emit_to_app, lock_unpoisoned, BackendStatusSnapshot, HandshakePayload};
 use super::BackendManager;
 use crate::error::AppError;
@@ -39,6 +39,23 @@ impl BackendManager {
 
     /// 重启内置后端（用于异常自愈或用户手动刷新服务）。
     pub fn restart(self: &Arc<Self>, app: AppHandle) -> Result<BackendStatusSnapshot, String> {
+        let (startup_stdin, startup_job) = {
+            let mut guard = lock_unpoisoned(&self.inner);
+            if guard.shutting_down {
+                return Err("程序正在退出".to_string());
+            }
+            // 先递增代际并中断可能卡在握手期的旧进程，避免获取 lifecycle_lock 阻塞 25s
+            guard.generation += 1;
+            guard.phase = "starting".to_string();
+            guard.port = None;
+            self.ready_cvar.notify_all();
+            (guard.child_stdin.take(), guard.job.clone())
+        };
+        drop(startup_stdin);
+        if let Some(job) = startup_job {
+            job.terminate();
+        }
+
         let _lifecycle = lock_unpoisoned(&self.lifecycle_lock);
         self.terminate_current_process_locked(false);
         self.spawn_and_connect_locked(Some(app))?;
@@ -166,9 +183,16 @@ impl BackendManager {
     ) -> Result<HandshakePayload, String> {
         let handshake_deadline = Instant::now() + HANDSHAKE_TIMEOUT;
         let line = loop {
-            if lock_unpoisoned(&self.inner).shutting_down {
-                self.terminate_for_generation_locked(generation, true);
-                return Err("程序正在退出".to_string());
+            {
+                let guard = lock_unpoisoned(&self.inner);
+                if guard.shutting_down {
+                    drop(guard);
+                    self.terminate_for_generation_locked(generation, true);
+                    return Err("程序正在退出".to_string());
+                }
+                if guard.generation != generation {
+                    return Err("内置学习引擎正在重启".to_string());
+                }
             }
             let remaining = handshake_deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -184,9 +208,16 @@ impl BackendManager {
             match rx.recv_timeout(slice) {
                 Ok(Ok(l)) => break l,
                 Ok(Err(e)) => {
-                    if lock_unpoisoned(&self.inner).shutting_down {
-                        self.terminate_for_generation_locked(generation, true);
-                        return Err("程序正在退出".to_string());
+                    {
+                        let guard = lock_unpoisoned(&self.inner);
+                        if guard.shutting_down {
+                            drop(guard);
+                            self.terminate_for_generation_locked(generation, true);
+                            return Err("程序正在退出".to_string());
+                        }
+                        if guard.generation != generation {
+                            return Err("内置学习引擎正在重启".to_string());
+                        }
                     }
                     self.terminate_for_generation_locked(generation, false);
                     let msg = append_stderr_detail(
@@ -198,9 +229,16 @@ impl BackendManager {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    if lock_unpoisoned(&self.inner).shutting_down {
-                        self.terminate_for_generation_locked(generation, true);
-                        return Err("程序正在退出".to_string());
+                    {
+                        let guard = lock_unpoisoned(&self.inner);
+                        if guard.shutting_down {
+                            drop(guard);
+                            self.terminate_for_generation_locked(generation, true);
+                            return Err("程序正在退出".to_string());
+                        }
+                        if guard.generation != generation {
+                            return Err("内置学习引擎正在重启".to_string());
+                        }
                     }
                     self.terminate_for_generation_locked(generation, false);
                     let msg = append_stderr_detail(
@@ -290,16 +328,17 @@ impl BackendManager {
         }
         self.emit_status(app.as_ref());
 
-        // 建立 SSE 实时状态长连接
+        // 建立异步 SSE 实时状态长连接（复用 async_api_client，无需额外阻塞客户端/OS 线程）
         let inner_ref = Arc::clone(&self.inner);
         let cvar_ref = Arc::clone(&self.ready_cvar);
-        let sse_client = self.sse_client.clone();
+        let sse_client = self.async_api_client.clone();
         let port = handshake.port;
         let sse_token = token.clone();
-        thread::spawn(move || {
-            run_sse_loop(
+        tauri::async_runtime::spawn(async move {
+            run_sse_loop_async(
                 inner_ref, cvar_ref, sse_client, generation, port, sse_token, app,
-            );
+            )
+            .await;
         });
 
         Ok((handshake.port, token))
@@ -333,7 +372,7 @@ impl BackendManager {
         let channels = self.spawn_process_and_handshake(
             generation,
             launch,
-            &paths,
+            paths,
             &token,
             &job,
             app.as_ref(),

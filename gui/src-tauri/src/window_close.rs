@@ -6,6 +6,7 @@
 //!   自动兜底退出，避免用户被关不掉的窗口困住；
 //! - 弹窗显示期间用户再次点击关闭按钮时，直接退出程序。
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -40,6 +41,24 @@ impl CloseAction {
             CloseAction::Exit => "exit",
         }
     }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            CloseAction::Ask => 0,
+            CloseAction::Minimize => 1,
+            CloseAction::Tray => 2,
+            CloseAction::Exit => 3,
+        }
+    }
+
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => CloseAction::Minimize,
+            2 => CloseAction::Tray,
+            3 => CloseAction::Exit,
+            _ => CloseAction::Ask,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,17 +82,30 @@ enum PromptState {
 
 pub struct CloseGate {
     state: Mutex<(PromptState, u64)>,
+    cached_action: AtomicU8,
 }
 
 impl Default for CloseGate {
     fn default() -> Self {
-        CloseGate {
-            state: Mutex::new((PromptState::Idle, 0)),
-        }
+        Self::with_action(CloseAction::Ask)
     }
 }
 
 impl CloseGate {
+    pub fn with_action(action: CloseAction) -> Self {
+        CloseGate {
+            state: Mutex::new((PromptState::Idle, 0)),
+            cached_action: AtomicU8::new(action.to_u8()),
+        }
+    }
+
+    pub fn cached_action(&self) -> CloseAction {
+        CloseAction::from_u8(self.cached_action.load(Ordering::Relaxed))
+    }
+
+    pub fn set_cached_action(&self, action: CloseAction) {
+        self.cached_action.store(action.to_u8(), Ordering::Relaxed);
+    }
     pub fn on_close_requested(&self, action: CloseAction) -> CloseDecision {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (state, next_id) = &mut *guard;
@@ -195,5 +227,17 @@ mod tests {
             gate.on_close_requested(CloseAction::Ask),
             CloseDecision::Prompt(_)
         ));
+    }
+
+    #[test]
+    fn cached_action_updates_atomically() {
+        let gate = CloseGate::with_action(CloseAction::Tray);
+        assert_eq!(gate.cached_action(), CloseAction::Tray);
+        gate.set_cached_action(CloseAction::Minimize);
+        assert_eq!(gate.cached_action(), CloseAction::Minimize);
+        gate.set_cached_action(CloseAction::Exit);
+        assert_eq!(gate.cached_action(), CloseAction::Exit);
+        gate.set_cached_action(CloseAction::Ask);
+        assert_eq!(gate.cached_action(), CloseAction::Ask);
     }
 }

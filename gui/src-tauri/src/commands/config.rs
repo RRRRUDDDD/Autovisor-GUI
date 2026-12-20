@@ -5,15 +5,23 @@ use std::fs;
 use tauri::{AppHandle, State};
 
 #[tauri::command]
-pub fn load_config() -> Result<AutovisorConfig, AppError> {
+pub async fn load_config() -> Result<AutovisorConfig, AppError> {
     let base_dir = data_dir();
-    load_config_from_dir(base_dir.as_path()).map_err(AppError::Config)
+    tauri::async_runtime::spawn_blocking(move || {
+        load_config_from_dir(base_dir.as_path()).map_err(AppError::Config)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("加载配置异常: {e}")))?
 }
 
 #[tauri::command]
-pub fn save_config(config: AutovisorConfig) -> Result<AutovisorConfig, AppError> {
+pub async fn save_config(config: AutovisorConfig) -> Result<AutovisorConfig, AppError> {
     let base_dir = data_dir();
-    save_config_to_dir(&base_dir, &config).map_err(AppError::Config)
+    tauri::async_runtime::spawn_blocking(move || {
+        save_config_to_dir(&base_dir, &config).map_err(AppError::Config)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("保存配置异常: {e}")))?
 }
 
 #[tauri::command]

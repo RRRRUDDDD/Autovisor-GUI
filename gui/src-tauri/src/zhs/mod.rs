@@ -293,7 +293,7 @@ mod tests {
             remember_credentials: false,
             use_saved_password: false,
         };
-        let res = merge_and_save_session_config(&base_dir, &req, None, Vec::new());
+        let res = merge_and_save_session_config(&base_dir, &req, None, Vec::new(), None);
         assert!(res.is_err());
         assert_eq!(fs::read(&config_path).unwrap(), corrupt_bytes);
 
@@ -323,7 +323,7 @@ mod tests {
             use_saved_password: false,
         };
         let saved_phone =
-            merge_and_save_session_config(&base_dir, &phone_req, None, Vec::new()).unwrap();
+            merge_and_save_session_config(&base_dir, &phone_req, None, Vec::new(), None).unwrap();
         assert_eq!(saved_phone.login_mode, "phone");
         assert_eq!(saved_phone.username, "13800138000");
         assert_eq!(saved_phone.password, "phone-pw");
@@ -342,7 +342,7 @@ mod tests {
             use_saved_password: false,
         };
         let saved_student =
-            merge_and_save_session_config(&base_dir, &student_req, None, Vec::new()).unwrap();
+            merge_and_save_session_config(&base_dir, &student_req, None, Vec::new(), None).unwrap();
         assert_eq!(saved_student.login_mode, "student");
         assert!(saved_student.username.is_empty());
         assert_eq!(saved_student.school_id, "1001");
@@ -355,9 +355,14 @@ mod tests {
             remember_credentials: false,
             ..student_req
         };
-        let cleared =
-            merge_and_save_session_config(&base_dir, &student_no_remember, None, Vec::new())
-                .unwrap();
+        let cleared = merge_and_save_session_config(
+            &base_dir,
+            &student_no_remember,
+            None,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
         assert_eq!(cleared.login_mode, "student");
         assert!(cleared.username.is_empty());
         assert!(cleared.school_name.is_empty());

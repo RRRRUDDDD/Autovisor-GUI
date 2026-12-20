@@ -76,7 +76,7 @@ fn b64_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn b64_decode(input: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn b64_decode(input: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf: u32 = 0;
     let mut bits: u8 = 0;
@@ -85,8 +85,8 @@ fn b64_decode(input: &str) -> Result<Vec<u8>, String> {
             b'A'..=b'Z' => b - b'A',
             b'a'..=b'z' => b - b'a' + 26,
             b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
             b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
             _ => return Err("无效的 Base64 密文".to_string()),
         };
@@ -257,13 +257,7 @@ pub fn load_secret(base_dir: &Path, key: &str) -> Result<Option<String>, String>
     }
 }
 
-/// 检查某类凭据是否已加密保存（不返回明文）。
-pub fn has_secret(base_dir: &Path, key: &str) -> bool {
-    let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let map = read_store_map(base_dir);
-    let Some(raw) = map.get(key) else {
-        return false;
-    };
+fn entry_has_secret(raw: &str) -> bool {
     #[cfg(windows)]
     {
         raw.starts_with(DPAPI_PREFIX) && raw.len() > DPAPI_PREFIX.len()
@@ -278,6 +272,37 @@ pub fn has_secret(base_dir: &Path, key: &str) -> bool {
         }
         raw.starts_with(FILE_PREFIX) && raw.len() > FILE_PREFIX.len()
     }
+}
+
+/// 检查某类凭据是否已加密保存（不返回明文）。
+pub fn has_secret(base_dir: &Path, key: &str) -> bool {
+    let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let map = read_store_map(base_dir);
+    map.get(key).map(|raw| entry_has_secret(raw)).unwrap_or(false)
+}
+
+/// 一次性检查手机号/学号密码凭据状态，避免重复读取 `data/credentials.json`。
+pub fn has_saved_secrets(
+    base_dir: &Path,
+    check_phone: bool,
+    check_student: bool,
+) -> (bool, bool) {
+    if !check_phone && !check_student {
+        return (false, false);
+    }
+    let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let map = read_store_map(base_dir);
+    let has_phone = check_phone
+        && map
+            .get(PHONE_PASSWORD_KEY)
+            .map(|raw| entry_has_secret(raw))
+            .unwrap_or(false);
+    let has_student = check_student
+        && map
+            .get(STUDENT_PASSWORD_KEY)
+            .map(|raw| entry_has_secret(raw))
+            .unwrap_or(false);
+    (has_phone, has_student)
 }
 
 /// 删除已保存的加密凭据。

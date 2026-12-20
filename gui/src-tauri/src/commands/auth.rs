@@ -1,4 +1,4 @@
-use crate::config::{load_config_from_dir, save_config_to_dir};
+use crate::config::{load_config_from_dir, load_proxy_from_dir, save_config_to_dir};
 use crate::credentials::{self, PHONE_PASSWORD_KEY, STUDENT_PASSWORD_KEY};
 use crate::error::AppError;
 use crate::runtime::{self, update_prefs, RuntimeInfo};
@@ -15,15 +15,15 @@ pub async fn search_schools(
     query: String,
     proxy: Option<String>,
 ) -> Result<Vec<SchoolItem>, AppError> {
-    let base_dir = data_dir();
-    let effective_proxy = proxy
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty())
-        .unwrap_or_else(|| {
-            load_config_from_dir(&base_dir)
-                .map(|c| c.proxy)
+    let effective_proxy = match proxy.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
+        Some(p) => p,
+        None => {
+            let base_dir = data_dir();
+            tauri::async_runtime::spawn_blocking(move || load_proxy_from_dir(&base_dir))
+                .await
                 .unwrap_or_default()
-        });
+        }
+    };
     search_schools_async(&query, &effective_proxy).await
 }
 
@@ -45,8 +45,12 @@ pub async fn zhs_login(
 }
 
 #[tauri::command]
-pub fn cancel_zhs_login(state: State<'_, AppState>) {
-    state.zhs_session.cancel();
+pub async fn cancel_zhs_login(state: State<'_, AppState>) -> Result<(), AppError> {
+    let manager = Arc::clone(&state.zhs_session);
+    tauri::async_runtime::spawn_blocking(move || manager.cancel())
+        .await
+        .map_err(|e| AppError::internal(format!("取消登录任务异常: {e}")))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -78,129 +82,148 @@ pub async fn refresh_courses(
 }
 
 #[tauri::command]
-pub fn logout_zhs(state: State<'_, AppState>) -> Result<RuntimeInfo, AppError> {
-    state.zhs_session.cancel();
+pub async fn logout_zhs(state: State<'_, AppState>) -> Result<RuntimeInfo, AppError> {
+    let manager = Arc::clone(&state.zhs_session);
+    let backend_status = state.backend.status();
     let base_dir = data_dir();
-    let cookie_file = base_dir.join("data").join("cookies.json");
-    if cookie_file.is_file() {
-        let _ = fs::remove_file(&cookie_file);
-    }
-    update_prefs(|prefs| {
-        prefs.session = None;
+    tauri::async_runtime::spawn_blocking(move || -> Result<RuntimeInfo, AppError> {
+        manager.cancel();
+        let cookie_file = base_dir.join("data").join("cookies.json");
+        if cookie_file.is_file() {
+            let _ = fs::remove_file(&cookie_file);
+        }
+        update_prefs(|prefs| {
+            prefs.session = None;
+        })
+        .map_err(AppError::Config)?;
+        Ok(runtime::get_runtime_info(&backend_status))
     })
-    .map_err(AppError::Config)?;
-    Ok(runtime::get_runtime_info(&state.backend.status()))
+    .await
+    .map_err(|e| AppError::internal(format!("退出登录异常: {e}")))?
 }
 
 #[tauri::command]
-pub fn clear_saved_login(
+pub async fn clear_saved_login(
     state: State<'_, AppState>,
     mode: Option<String>,
 ) -> Result<RuntimeInfo, AppError> {
     let base_dir = data_dir();
-    let trimmed_mode = mode.as_deref().map(str::trim);
-    match trimmed_mode {
-        Some("phone") => {
-            credentials::delete_secret(&base_dir, PHONE_PASSWORD_KEY).map_err(AppError::Config)?;
-        }
-        Some("student") => {
-            credentials::delete_secret(&base_dir, STUDENT_PASSWORD_KEY)
-                .map_err(AppError::Config)?;
-        }
-        _ => {
-            credentials::delete_secret(&base_dir, PHONE_PASSWORD_KEY).map_err(AppError::Config)?;
-            credentials::delete_secret(&base_dir, STUDENT_PASSWORD_KEY)
-                .map_err(AppError::Config)?;
-        }
-    }
-    update_prefs(|prefs| match trimmed_mode {
-        Some("phone") => {
-            if let Some(ref mut saved) = prefs.saved_login {
-                saved.remember_phone = false;
-                saved.phone_username.clear();
-                saved.phone_password.clear();
-                saved.has_saved_phone_password = false;
+    let backend_status = state.backend.status();
+    tauri::async_runtime::spawn_blocking(move || -> Result<RuntimeInfo, AppError> {
+        let trimmed_mode = mode.as_deref().map(str::trim);
+        match trimmed_mode {
+            Some("phone") => {
+                credentials::delete_secret(&base_dir, PHONE_PASSWORD_KEY)
+                    .map_err(AppError::Config)?;
+            }
+            Some("student") => {
+                credentials::delete_secret(&base_dir, STUDENT_PASSWORD_KEY)
+                    .map_err(AppError::Config)?;
+            }
+            _ => {
+                credentials::delete_secret(&base_dir, PHONE_PASSWORD_KEY)
+                    .map_err(AppError::Config)?;
+                credentials::delete_secret(&base_dir, STUDENT_PASSWORD_KEY)
+                    .map_err(AppError::Config)?;
             }
         }
-        Some("student") => {
-            if let Some(ref mut saved) = prefs.saved_login {
-                saved.remember_student = false;
-                saved.school_id.clear();
-                saved.school_name.clear();
-                saved.student_id.clear();
-                saved.student_password.clear();
-                saved.has_saved_student_password = false;
+        update_prefs(|prefs| match trimmed_mode {
+            Some("phone") => {
+                if let Some(ref mut saved) = prefs.saved_login {
+                    saved.remember_phone = false;
+                    saved.phone_username.clear();
+                    saved.phone_password.clear();
+                    saved.has_saved_phone_password = false;
+                }
+            }
+            Some("student") => {
+                if let Some(ref mut saved) = prefs.saved_login {
+                    saved.remember_student = false;
+                    saved.school_id.clear();
+                    saved.school_name.clear();
+                    saved.student_id.clear();
+                    saved.student_password.clear();
+                    saved.has_saved_student_password = false;
+                }
+            }
+            _ => {
+                prefs.saved_login = None;
+            }
+        })
+        .map_err(AppError::Config)?;
+        if base_dir.join("config.ini").is_file() {
+            if let Ok(mut cfg) = load_config_from_dir(&base_dir) {
+                let mut changed = false;
+                match trimmed_mode {
+                    Some("phone") => {
+                        if !cfg.username.is_empty() {
+                            cfg.username.clear();
+                            changed = true;
+                        }
+                        if cfg.login_mode != "student" && !cfg.password.is_empty() {
+                            cfg.password.clear();
+                            changed = true;
+                        }
+                    }
+                    Some("student") => {
+                        if !cfg.school_id.is_empty()
+                            || !cfg.school_name.is_empty()
+                            || !cfg.student_id.is_empty()
+                        {
+                            cfg.school_id.clear();
+                            cfg.school_name.clear();
+                            cfg.student_id.clear();
+                            changed = true;
+                        }
+                        if cfg.login_mode == "student" && !cfg.password.is_empty() {
+                            cfg.password.clear();
+                            changed = true;
+                        }
+                    }
+                    _ => {
+                        if !cfg.username.is_empty()
+                            || !cfg.school_id.is_empty()
+                            || !cfg.school_name.is_empty()
+                            || !cfg.student_id.is_empty()
+                            || !cfg.password.is_empty()
+                        {
+                            cfg.username.clear();
+                            cfg.school_id.clear();
+                            cfg.school_name.clear();
+                            cfg.student_id.clear();
+                            cfg.password.clear();
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    let _ = save_config_to_dir(&base_dir, &cfg);
+                }
             }
         }
-        _ => {
-            prefs.saved_login = None;
-        }
+        Ok(runtime::get_runtime_info(&backend_status))
     })
-    .map_err(AppError::Config)?;
-    if base_dir.join("config.ini").is_file() {
-        if let Ok(mut cfg) = load_config_from_dir(&base_dir) {
-            let mut changed = false;
-            match trimmed_mode {
-                Some("phone") => {
-                    if !cfg.username.is_empty() {
-                        cfg.username.clear();
-                        changed = true;
-                    }
-                    if cfg.login_mode != "student" && !cfg.password.is_empty() {
-                        cfg.password.clear();
-                        changed = true;
-                    }
-                }
-                Some("student") => {
-                    if !cfg.school_id.is_empty()
-                        || !cfg.school_name.is_empty()
-                        || !cfg.student_id.is_empty()
-                    {
-                        cfg.school_id.clear();
-                        cfg.school_name.clear();
-                        cfg.student_id.clear();
-                        changed = true;
-                    }
-                    if cfg.login_mode == "student" && !cfg.password.is_empty() {
-                        cfg.password.clear();
-                        changed = true;
-                    }
-                }
-                _ => {
-                    if !cfg.username.is_empty()
-                        || !cfg.school_id.is_empty()
-                        || !cfg.school_name.is_empty()
-                        || !cfg.student_id.is_empty()
-                        || !cfg.password.is_empty()
-                    {
-                        cfg.username.clear();
-                        cfg.school_id.clear();
-                        cfg.school_name.clear();
-                        cfg.student_id.clear();
-                        cfg.password.clear();
-                        changed = true;
-                    }
-                }
-            }
-            if changed {
-                let _ = save_config_to_dir(&base_dir, &cfg);
-            }
-        }
-    }
-    Ok(runtime::get_runtime_info(&state.backend.status()))
+    .await
+    .map_err(|e| AppError::internal(format!("清除记住的凭据异常: {e}")))?
 }
 
 #[tauri::command]
-pub fn clear_cookies(state: State<'_, AppState>) -> Result<RuntimeInfo, AppError> {
+pub async fn clear_cookies(state: State<'_, AppState>) -> Result<RuntimeInfo, AppError> {
     let base_dir = data_dir();
-    let cookie_file = base_dir.join("data").join("cookies.json");
-    if cookie_file.is_file() {
-        fs::remove_file(&cookie_file).map_err(|e| AppError::io(format!("清除 Cookie 失败: {e}")))?;
-    }
-    let _ = update_prefs(|prefs| {
-        prefs.session = None;
-    });
-    Ok(runtime::get_runtime_info(&state.backend.status()))
+    let backend_status = state.backend.status();
+    tauri::async_runtime::spawn_blocking(move || -> Result<RuntimeInfo, AppError> {
+        let cookie_file = base_dir.join("data").join("cookies.json");
+        if cookie_file.is_file() {
+            fs::remove_file(&cookie_file)
+                .map_err(|e| AppError::io(format!("清除 Cookie 失败: {e}")))?;
+        }
+        let _ = update_prefs(|prefs| {
+            prefs.session = None;
+        });
+        Ok(runtime::get_runtime_info(&backend_status))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("清除 Cookie 异常: {e}")))?
 }
 
 #[tauri::command]
