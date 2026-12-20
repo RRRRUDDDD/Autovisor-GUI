@@ -6,6 +6,8 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import Autovisor
 from modules.url_router import (
     KIND_EXAM,
+    KIND_HIKE_EXAM,
+    KIND_HIKE_HOMEWORK,
     KIND_HOMEWORK,
     KIND_KNOWLEDGE_STUDY,
     KIND_LEARN_PAGE,
@@ -15,6 +17,14 @@ from modules.url_router import (
 
 HOMEWORK_URL = "https://exam.zhihuishu.com/webExamList/dohomework/R1/S1/E1/C1/SCH1"
 EXAM_URL = "https://exam.zhihuishu.com/webExamList/doexam/R1/S1/E1/C1/0"
+HIKE_HOMEWORK_URL = (
+    "https://hiexam.zhihuishu.com/atHomeworkExam/stu/homeworkQ/"
+    "exerciseList/3931467/exerciseList/6/6/11528980?formFlag=1"
+)
+HIKE_EXAM_URL = (
+    "https://hiexam.zhihuishu.com/atHomeworkExam/stu/examQ/"
+    "examexercise/4093623/examexercise/6/6/11528980?formFlag=1"
+)
 TEST_DETAIL_URL = "https://ai-smart-course-student-pro.zhihuishu.com/testDetail/100/200/300/400"
 LEARN_PAGE_URL = "https://ai-smart-course-student-pro.zhihuishu.com/learnPage/100/200/300"
 KNOWLEDGE_URL = "https://ai-smart-course-student-pro.zhihuishu.com/knowledgeStudy/100/200"
@@ -41,6 +51,8 @@ class CourseRouteTests(unittest.TestCase):
         cases = {
             HOMEWORK_URL: KIND_HOMEWORK,
             EXAM_URL: KIND_EXAM,
+            HIKE_HOMEWORK_URL: KIND_HIKE_HOMEWORK,
+            HIKE_EXAM_URL: KIND_HIKE_EXAM,
             TEST_DETAIL_URL: KIND_TEST_DETAIL,
             LEARN_PAGE_URL: KIND_LEARN_PAGE,
         }
@@ -90,6 +102,33 @@ class TaskUrlDispatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stats["answered"], 3)
             logger.event.assert_any_call(
                 "任务链接", 类型=kind, 作答=3, 已交卷=True
+            )
+
+    async def test_hike_homework_and_exam_urls_use_hike_handler(self):
+        logger = MagicMock()
+        for url, kind in ((HIKE_HOMEWORK_URL, KIND_HIKE_HOMEWORK), (HIKE_EXAM_URL, KIND_HIKE_EXAM)):
+            parsed = parse_url(url)
+            assert parsed.get("kind") == kind
+            hike_handler = AsyncMock(return_value={"answered": 4, "submitted": False})
+            homework_handler = AsyncMock()
+            formal = AsyncMock()
+            learn = AsyncMock()
+            with (
+                patch.object(Autovisor.homework, "auto_answer_hike_homework", hike_handler),
+                patch.object(Autovisor.homework, "auto_answer_homework", homework_handler),
+                patch.object(Autovisor, "run_formal_exam_route", formal),
+                patch.object(Autovisor, "run_learn_page_route", learn),
+            ):
+                stats = await Autovisor.run_task_url(
+                    None, url, parsed, _config(), logger, None
+                )
+            hike_handler.assert_awaited_once()
+            homework_handler.assert_not_awaited()
+            formal.assert_not_awaited()
+            learn.assert_not_awaited()
+            self.assertEqual(stats["answered"], 4)
+            logger.event.assert_any_call(
+                "任务链接", 类型=kind, 作答=4, 已交卷=False
             )
 
     async def test_test_detail_routes_to_formal_exam(self):

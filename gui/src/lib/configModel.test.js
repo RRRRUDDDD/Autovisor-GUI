@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   detectCourseType,
   extractCourseUrlsFromText,
+  inferCourseTitle,
   isNotificationConfigured,
   isValidCourseUrl,
   isValidLlmApiBase,
@@ -28,6 +29,28 @@ describe('configModel', () => {
     expect(
       detectCourseType('https://exam.zhihuishu.com/webExamList/doexam/1/2/3/4/5').key
     ).toBe('exam');
+    expect(
+      detectCourseType(
+        'https://hiexam.zhihuishu.com/atHomeworkExam/stu/homeworkQ/exerciseList/3931467/exerciseList/6/6/11528980?formFlag=1'
+      )
+    ).toMatchObject({ key: 'hike-homework', label: '校内课作业' });
+    expect(
+      detectCourseType(
+        'https://hiexam.zhihuishu.com/atHomeworkExam/stu/examQ/examexercise/4093623/examexercise/6/6/11528980?formFlag=1'
+      )
+    ).toMatchObject({ key: 'hike-exam', label: '校内课考试' });
+    expect(
+      inferCourseTitle(
+        'https://hiexam.zhihuishu.com/atHomeworkExam/stu/homeworkQ/exerciseList/3931467/exerciseList/6/6/11528980?formFlag=1',
+        1
+      )
+    ).toBe('校内课作业 #3931467');
+    expect(
+      inferCourseTitle(
+        'https://hiexam.zhihuishu.com/atHomeworkExam/stu/homeworkQ/exerciseList/4093623/exerciseList/6/6/11528980?formFlag=1',
+        2
+      )
+    ).toBe('校内课作业 #4093623');
     expect(
       detectCourseType('https://ai-smart-course-student-pro.zhihuishu.com/testDetail/1/2/3/4').key
     ).toBe('test-detail');

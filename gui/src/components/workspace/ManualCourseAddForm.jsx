@@ -150,7 +150,7 @@ export default function ManualCourseAddForm({ courses, onAppendCourses }) {
         </p>
       )}
       <p className="text-[11px] text-on-surface-variant">
-        支持课程播放页、知到作业 / 正式考试直达链接，以及 learnPage / knowledgeStudy / testDetail 学习页
+        支持课程播放页、知到 / 校内课作业考试直达链接（dohomework / doexam / atHomeworkExam），以及 learnPage / knowledgeStudy / testDetail 学习页
       </p>
       {manualFeedback && !urlError && (
         <p role="status" className="text-xs font-medium text-success">

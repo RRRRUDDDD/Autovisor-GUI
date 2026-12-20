@@ -200,6 +200,16 @@ def classify_course_url(url: str) -> str | None:
             return "知到作业"
         if "/doexam/" in lower_full:
             return "知到考试"
+        if (
+            "/athomeworkexam/stu/homeworkq/exerciselist" in lower_full
+            or "/athomeworkexam/stu/homeworkq/dohomework" in lower_full
+        ):
+            return "校内课作业"
+        if (
+            "/athomeworkexam/stu/examq/examexercise" in lower_full
+            or "/athomeworkexam/stu/examq/doexam" in lower_full
+        ):
+            return "校内课考试"
         if "/testdetail/" in lower_full:
             return "AI 测试详情"
         if (

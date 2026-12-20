@@ -27,6 +27,8 @@ from modules.exam_ctx import AiFormalExamCtx, ExamApi, ExamRunner
 from modules.runtime_bootstrap import build_page_exam_api, resolve_cancel_event
 from modules.url_router import (
     KIND_EXAM,
+    KIND_HIKE_EXAM,
+    KIND_HIKE_HOMEWORK,
     KIND_HOMEWORK,
     KIND_KNOWLEDGE_STUDY,
     KIND_LEARN_PAGE,
@@ -38,6 +40,8 @@ from modules.utils import get_runtime_path
 _DIRECT_TASK_KINDS = (
     KIND_HOMEWORK,
     KIND_EXAM,
+    KIND_HIKE_HOMEWORK,
+    KIND_HIKE_EXAM,
     KIND_TEST_DETAIL,
     KIND_LEARN_PAGE,
 )
@@ -591,7 +595,7 @@ async def run_learn_page_route(
 async def run_task_url(
     page: Page, course_url: str, parsed: dict, config, logger, playback_enabled
 ) -> dict:
-    """执行 dohomework/doexam/testDetail/learnPage 链接对应的任务."""
+    """执行 dohomework/doexam/hikeHomework/hikeExam/testDetail/learnPage 链接对应的任务."""
     hw_mod = _av("homework", homework)
     formal_route_fn = _av("run_formal_exam_route", run_formal_exam_route)
     learn_route_fn = _av("run_learn_page_route", run_learn_page_route)
@@ -604,6 +608,17 @@ async def run_task_url(
             类型=kind,
             作答=stats.get("answered"),
             已交卷=stats.get("submitted"),
+        )
+        return stats
+    if kind in (KIND_HIKE_HOMEWORK, KIND_HIKE_EXAM):
+        stats = await hw_mod.auto_answer_hike_homework(
+            page, config=config, parsed=parsed
+        )
+        logger.event(
+            "任务链接",
+            类型=kind,
+            作答=stats.get("answered", stats.get("ok", 0) + stats.get("fill", 0)),
+            已交卷=stats.get("submitted", False),
         )
         return stats
     if kind == KIND_TEST_DETAIL:

@@ -255,6 +255,14 @@ pub(crate) fn infer_title(url: &str, idx: usize) -> String {
         "知到作业"
     } else if lower.contains("/doexam/") {
         "知到考试"
+    } else if lower.contains("/athomeworkexam/stu/homeworkq/exerciselist")
+        || lower.contains("/athomeworkexam/stu/homeworkq/dohomework")
+    {
+        "校内课作业"
+    } else if lower.contains("/athomeworkexam/stu/examq/examexercise")
+        || lower.contains("/athomeworkexam/stu/examq/doexam")
+    {
+        "校内课考试"
     } else if lower.contains("/testdetail/") {
         "AI 测试详情"
     } else if lower.contains("ai-smart-course-student-pro.zhihuishu.com") {

@@ -755,6 +755,13 @@ async def auto_answer_new_page(page, config=None):
             logger.event("作业页面捕获", 地址=url)
             await homework.auto_answer_homework(page, config)
             return
+        if homework.is_hike_homework_url(url):
+            ANSWERED[url] = now
+            entered = True
+            logger.info("捕获到校内课作业/考试答题页, 启动自动逐题作答...")
+            logger.event("校内课作业页面捕获", 地址=url)
+            await homework.auto_answer_hike_homework(page, config)
+            return
         if (
             config is not None
             and getattr(config, "enableReviewExamApi", False)

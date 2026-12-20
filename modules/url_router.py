@@ -2,7 +2,8 @@
 """统一解析智慧树各类任务链接, 供课程队列与"手动补充链接"分流.
 
 支持: 共享/融合课 recruitAndCourseId、知到作业/正式考试 dohomework|doexam、
-AI 知识点学习 learnPage、知识图谱 knowledgeStudy、测试详情 testDetail。
+校内课/翻转课作业/考试 atHomeworkExam、AI 知识点学习 learnPage、
+知识图谱 knowledgeStudy、测试详情 testDetail。
 """
 from __future__ import annotations
 
@@ -12,11 +13,19 @@ from urllib.parse import parse_qs, unquote, urlparse
 KIND_COURSE = "course"
 KIND_HOMEWORK = "dohomework"
 KIND_EXAM = "doexam"
+KIND_HIKE_HOMEWORK = "hikeHomework"
+KIND_HIKE_EXAM = "hikeExam"
 KIND_LEARN_PAGE = "learnPage"
 KIND_KNOWLEDGE_STUDY = "knowledgeStudy"
 KIND_TEST_DETAIL = "testDetail"
 
 _EXAM_RE = re.compile(r"/(dohomework|doexam)/([^?#]+)", re.IGNORECASE)
+_HIKE_HOMEWORK_RE = re.compile(
+    r"/atHomeworkExam/stu/(homeworkQ|examQ)/([^/?#]+)(?:/([^?#]+))?",
+    re.IGNORECASE,
+)
+_HIKE_HOMEWORK_ACTIONS = frozenset({"exerciselist", "dohomeworknew", "dohomework"})
+_HIKE_EXAM_ACTIONS = frozenset({"examexercise", "doexam"})
 _LEARN_PAGE_RE = re.compile(r"/learnPage/(\d+)/(\d+)/(\d+)", re.IGNORECASE)
 _KNOWLEDGE_STUDY_RE = re.compile(r"/knowledgeStudy/(\d+)/(\d+)", re.IGNORECASE)
 _TEST_DETAIL_RE = re.compile(r"/testDetail/(\d+)/(\d+)/(\d+)/(\d+)", re.IGNORECASE)
@@ -111,6 +120,47 @@ def parse_test_detail(url) -> dict:
     }
 
 
+def parse_hike_homework(url) -> dict:
+    """解析校内课/翻转课作业与考试页链接 (hiexam.zhihuishu.com/atHomeworkExam/...)."""
+    raw = unquote(str(url or ""))
+    if not raw:
+        return {}
+    try:
+        host = (urlparse(raw).hostname or "").lower()
+    except ValueError:
+        return {}
+    if host and host != "zhihuishu.com" and not host.endswith(".zhihuishu.com"):
+        return {}
+    match = _HIKE_HOMEWORK_RE.search(raw)
+    if not match:
+        return {}
+    section = match.group(1).lower()
+    action = match.group(2)
+    action_lower = action.lower()
+    if section == "homeworkq":
+        if action_lower not in _HIKE_HOMEWORK_ACTIONS:
+            return {}
+        kind = KIND_HIKE_HOMEWORK
+    else:
+        if action_lower not in _HIKE_EXAM_ACTIONS:
+            return {}
+        kind = KIND_HIKE_EXAM
+    rest = match.group(3) or ""
+    parts = [part for part in rest.split("/") if part]
+    numeric = [part for part in parts if part.isdigit()]
+    homework_id = numeric[0] if numeric else (parts[0] if parts else "")
+    course_id = numeric[-1] if len(numeric) >= 2 else ""
+    result = {
+        "kind": kind,
+        "homeworkId": homework_id,
+        "courseId": course_id,
+        "action": action,
+    }
+    if kind == KIND_HIKE_EXAM:
+        result["examId"] = homework_id
+    return result
+
+
 def parse_course_url(url) -> dict:
     raw = unquote(str(url or ""))
     recruit = _query(raw).get("recruitAndCourseId") or ""
@@ -123,6 +173,7 @@ def parse_url(url) -> dict:
     """按最具体的任务类型优先解析; 无法识别返回空字典."""
     for parser in (
         parse_exam_url,
+        parse_hike_homework,
         parse_test_detail,
         parse_learn_page,
         parse_knowledge_study,

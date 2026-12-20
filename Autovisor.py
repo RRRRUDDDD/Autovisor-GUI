@@ -478,6 +478,9 @@ async def _main_impl(
                     logger.event("任务链接", 类型=kind, 地址=course_url)
                     await persist_login_cookies(context, ctx=ctx)
                     ctx.playback_enabled.clear()
+                    pause_popups = kind in ("dohomework", "doexam", "hikeHomework", "hikeExam")
+                    if pause_popups:
+                        ctx.popups_enabled.clear()
                     try:
                         await run_task_url(
                             page, course_url, parsed, config, logger, ctx.playback_enabled
@@ -487,6 +490,9 @@ async def _main_impl(
                         run_ok = False
                         all_courses_complete = False
                         break
+                    finally:
+                        if pause_popups:
+                            ctx.popups_enabled.set()
                     continue
 
                 if route == "ai_smart":

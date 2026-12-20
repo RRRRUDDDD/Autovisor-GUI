@@ -127,9 +127,26 @@ def is_homework_url(url: str) -> bool:
     return parse_exam_url(url).get("kind") in ("dohomework", "doexam")
 
 
+def is_hike_homework_url(url: str) -> bool:
+    """是否为智慧树校内课/翻转课作业或考试答题页 (hiexam.zhihuishu.com/atHomeworkExam)."""
+    from modules.url_router import parse_hike_homework
+
+    return bool(parse_hike_homework(url))
+
+
+async def auto_answer_hike_homework(page, config=None, *, parsed: dict | None = None) -> dict:
+    """对智慧树校内课/翻转课作业或考试页 (atHomeworkExam) 逐题作答。"""
+    from modules.hike_homework import auto_answer_hike_homework as _run_hike_hw
+
+    return await _run_hike_hw(page, config=config, parsed=parsed)
+
+
 def is_non_quiz_exam_page(url: str) -> bool:
-    """在线考试域名下的非答题页（作业列表、考试列表、学习报告），无需文本解析。"""
+    """在线考试域名下的非答题页（作业列表、考试列表、学习报告、查看页），无需文本解析。"""
     low = (url or "").lower()
+    if "athomeworkexam" in low and not is_hike_homework_url(url):
+        if any(tok in low for tok in ("checkhomework", "viewhomework", "homeworklist", "examlist")):
+            return True
     if "onlineexamh5" not in low and "stulearnreportnew" not in low:
         return False
     if is_homework_url(low):
@@ -580,7 +597,9 @@ async def _try_zhidao_api(page, config, params: dict) -> dict:
 async def auto_answer_homework(
     page, config=None, *, skip_api: bool = False, api_answered_text: bool = False
 ) -> dict:
-    """对当前智慧树作业/考试页作答; 接口明文优先, 视觉模型兜底。"""
+    """对当前智慧树作业/考试页作答; 校内课走 DOM+统一答题引擎, 知到走接口优先/视觉兜底。"""
+    if is_hike_homework_url(getattr(page, "url", "")):
+        return await auto_answer_hike_homework(page, config=config)
     stats = {"ok": 0, "fill": 0, "fail": 0, "submitted": False}
     force_redo = bool(getattr(config, "forceRedoAnswered", False))
     just_answered_text_via_api = bool(api_answered_text)

@@ -222,6 +222,12 @@ export function detectCourseType(rawUrl) {
   if (/\/doexam\//.test(url)) {
     return { key: 'exam', label: '知到考试', cls: 'bg-error-container text-on-error-container' };
   }
+  if (/\/athomeworkexam\/stu\/homeworkq\/(?:exerciselist|dohomework)/.test(url)) {
+    return { key: 'hike-homework', label: '校内课作业', cls: 'bg-primary-container text-on-primary-container' };
+  }
+  if (/\/athomeworkexam\/stu\/examq\/(?:examexercise|doexam)/.test(url)) {
+    return { key: 'hike-exam', label: '校内课考试', cls: 'bg-error-container text-on-error-container' };
+  }
   if (/\/testdetail\//.test(url)) {
     return { key: 'test-detail', label: 'AI 测试详情', cls: 'bg-tertiary-container text-on-tertiary-container' };
   }
@@ -254,6 +260,12 @@ export function inferCourseTitle(rawUrl, index = 1) {
   const type = detectCourseType(rawUrl);
   try {
     const parsed = new URL(rawUrl);
+    const hikeMatch = parsed.pathname.match(
+      /\/atHomeworkExam\/stu\/(?:homeworkQ|examQ)\/[^/]+\/(\d+)/i
+    );
+    if (hikeMatch) {
+      return `${type.label} #${hikeMatch[1]}`;
+    }
     const idParam = parsed.searchParams.get('recruitAndCourseId')
       || parsed.searchParams.get('courseId')
       || parsed.searchParams.get('secretStr');

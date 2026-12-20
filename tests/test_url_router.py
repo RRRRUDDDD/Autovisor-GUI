@@ -63,6 +63,55 @@ class ParseExamUrlTest(unittest.TestCase):
         )
 
 
+class ParseHikeHomeworkUrlTest(unittest.TestCase):
+    def test_exercise_list_homework_urls(self):
+        url1 = (
+            "https://hiexam.zhihuishu.com/atHomeworkExam/stu/homeworkQ/"
+            "exerciseList/3931467/exerciseList/6/6/11528980?formFlag=1"
+        )
+        url2 = (
+            "https://hiexam.zhihuishu.com/atHomeworkExam/stu/homeworkQ/"
+            "exerciseList/4093623/exerciseList/6/6/11528980?formFlag=1"
+        )
+        self.assertEqual(
+            url_router.parse_hike_homework(url1),
+            {
+                "kind": url_router.KIND_HIKE_HOMEWORK,
+                "homeworkId": "3931467",
+                "courseId": "11528980",
+                "action": "exerciseList",
+            },
+        )
+        self.assertEqual(url_router.parse_url(url2)["homeworkId"], "4093623")
+        self.assertEqual(url_router.task_kind(url2), url_router.KIND_HIKE_HOMEWORK)
+        self.assertTrue(url_router.is_task_url(url1))
+
+    def test_examexercise_url(self):
+        url = (
+            "https://hiexam.zhihuishu.com/atHomeworkExam/stu/examQ/"
+            "examexercise/501234/examexercise/6/6/11528980?formFlag=1"
+        )
+        parsed = url_router.parse_url(url)
+        self.assertEqual(parsed["kind"], url_router.KIND_HIKE_EXAM)
+        self.assertEqual(parsed["homeworkId"], "501234")
+        self.assertEqual(parsed["examId"], "501234")
+        self.assertEqual(parsed["courseId"], "11528980")
+
+    def test_ignores_check_homework_and_foreign_hosts(self):
+        self.assertEqual(
+            url_router.parse_hike_homework(
+                "https://hiexam.zhihuishu.com/atHomeworkExam/stu/homeworkQ/checkHomework/3931467"
+            ),
+            {},
+        )
+        self.assertEqual(
+            url_router.parse_hike_homework(
+                "https://example.com/atHomeworkExam/stu/homeworkQ/exerciseList/3931467"
+            ),
+            {},
+        )
+
+
 class ParseLearnAndKnowledgeTest(unittest.TestCase):
     def test_learn_page_path(self):
         parsed = url_router.parse_learn_page(

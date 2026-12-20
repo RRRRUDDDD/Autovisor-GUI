@@ -175,6 +175,20 @@ mod tests {
         );
         assert_eq!(
             infer_title(
+                "https://hiexam.zhihuishu.com/atHomeworkExam/stu/homeworkQ/exerciseList/3931467/exerciseList/6/6/11528980?formFlag=1",
+                4
+            ),
+            "校内课作业 4"
+        );
+        assert_eq!(
+            infer_title(
+                "https://hiexam.zhihuishu.com/atHomeworkExam/stu/examQ/examexercise/4093623/examexercise/6/6/11528980?formFlag=1",
+                5
+            ),
+            "校内课考试 5"
+        );
+        assert_eq!(
+            infer_title(
                 "https://ai-smart-course-student-pro.zhihuishu.com/testDetail/1/2/3/4",
                 3
             ),
