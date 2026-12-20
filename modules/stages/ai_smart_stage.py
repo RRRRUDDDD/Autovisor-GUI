@@ -6,7 +6,6 @@ import asyncio
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import time
@@ -50,14 +49,6 @@ _DIRECT_TASK_KINDS = (
 )
 
 
-def _av(name: str, fallback):
-    """兼容测试通过 patch.object(Autovisor, ...) 替换运行时依赖。"""
-    mod = sys.modules.get("Autovisor")
-    if mod is not None and hasattr(mod, name):
-        return getattr(mod, name)
-    return fallback
-
-
 def _formal_exam_succeeded(
     ctx, submitted: bool, answered: int, total: int, auto_submit: bool
 ) -> bool:
@@ -79,10 +70,10 @@ def course_route(parsed: dict, course_url: str) -> str:
     return "catalog"
 
 
-async def _try_build_resource_api(page: Page, config, build_api_fn, logger):
+async def _try_build_resource_api(page: Page, config, logger):
     """尝试构造用于 AI 非视频资源快速完成的 ExamApi；不可用时静默返回 None 回退 DOM。"""
     try:
-        return await build_api_fn(page, config)
+        return await build_page_exam_api(page, config)
     except Exception as exc:
         logger.debug(f"资源补齐阶段未启用 API 快速通道, 回退浏览器 DOM: {exc}")
         return None
@@ -125,16 +116,8 @@ async def run_resources_stage(
     非视频资源优先尝试 studyRecord/completed 安全通道（绝不跳过视频播放），
     API 不可用或存在未完成视频/失败项时无缝回退 Playwright DOM 处理。
     """
-    enum_fn = _av("enumerate_nodes", enumerate_nodes)
-    build_url_fn = _av("build_learn_url", build_learn_url)
-    complete_fn = _av("complete_resources_for_node", complete_resources_for_node)
-    build_api_fn = _av("build_page_exam_api", build_page_exam_api)
-    api_complete_fn = _av(
-        "complete_non_video_resources_via_api", complete_non_video_resources_via_api
-    )
-
     logger.section("必学资源补齐")
-    payload = await enum_fn(page, course_url)
+    payload = await enumerate_nodes(page, course_url)
     nodes = list(payload.get("nodes") or [])
     logger.event("资源补齐范围", 知识点=len(nodes))
 
@@ -167,7 +150,7 @@ async def run_resources_stage(
 
     started_at = time.monotonic()
     total_done = total_failed = 0
-    api = await _try_build_resource_api(page, config, build_api_fn, logger)
+    api = await _try_build_resource_api(page, config, logger)
     try:
         for index, node in enumerate(nodes, 1):
             if getattr(config, "limitMaxTime", 0) and (
@@ -185,7 +168,7 @@ async def run_resources_stage(
             ):
                 try:
                     api_result = await asyncio.to_thread(
-                        api_complete_fn,
+                        complete_non_video_resources_via_api,
                         api,
                         payload["courseId"],
                         payload["classId"],
@@ -220,10 +203,10 @@ async def run_resources_stage(
                                 方式="API",
                             )
                         continue
-            learn_url = build_url_fn(
+            learn_url = build_learn_url(
                 payload["courseId"], node["nodeUid"], payload["classId"]
             )
-            result = await complete_fn(
+            result = await complete_resources_for_node(
                 page, learn_url, config, logger, playback_enabled, started_at
             )
             if result.get("ok"):
@@ -262,8 +245,7 @@ def run_formal_exam_tasks(
     cancel_event: threading.Event | None = None,
 ) -> dict:
     """扫描 AI 智慧课综合/单元测试任务并逐个执行 (在线程中调用)."""
-    formal_cls = _av("AiFormalExamCtx", AiFormalExamCtx)
-    probe = formal_cls.from_task(
+    probe = AiFormalExamCtx.from_task(
         api,
         {"courseId": course_id, "classId": class_id},
         auto_submit=auto_submit,
@@ -297,7 +279,7 @@ def run_formal_exam_tasks(
             or task.get("name")
             or str(task.get("examTestId") or "")
         )
-        ctx = formal_cls.from_task(
+        ctx = AiFormalExamCtx.from_task(
             api, task, auto_submit=auto_submit, cancel_event=cancel_event
         )
         try:
@@ -346,11 +328,6 @@ async def run_formal_exam_stage(
     class_id: str = "",
 ) -> dict:
     """AI 智慧课: 独立扫描并执行综合/单元测试任务."""
-    enum_fn = _av("enumerate_nodes", enumerate_nodes)
-    build_api_fn = _av("build_page_exam_api", build_page_exam_api)
-    run_tasks_fn = _av("run_formal_exam_tasks", run_formal_exam_tasks)
-    qp_mod = _av("quiz_page", quiz_page)
-
     if not getattr(config, "enableFormalExamApi", True):
         return {}
     if not course_id or not class_id:
@@ -359,7 +336,7 @@ async def run_formal_exam_stage(
         class_id = class_id or str(parsed.get("classId") or "")
     if not course_id:
         try:
-            payload = await enum_fn(page, course_url)
+            payload = await enumerate_nodes(page, course_url)
         except Exception as exc:
             logger.debug(f"综合考试解析课程 ID 失败: {exc}")
             payload = {}
@@ -367,14 +344,14 @@ async def run_formal_exam_stage(
         class_id = class_id or str(payload.get("classId") or "")
     own_api = api is None
     if own_api:
-        api = await build_api_fn(page, config)
-    auto_submit = bool(qp_mod.llm.conf().get("auto_submit", False))
+        api = await build_page_exam_api(page, config)
+    auto_submit = bool(quiz_page.llm.conf().get("auto_submit", False))
     cancel_event = resolve_cancel_event(config)
     logger.section("综合考试")
     try:
         try:
             formal = await asyncio.to_thread(
-                run_tasks_fn,
+                run_formal_exam_tasks,
                 api,
                 course_id,
                 class_id,
@@ -405,11 +382,6 @@ async def run_exam_stage(
     page: Page, course_url: str, config, logger, *, run_formal: bool = True
 ) -> dict:
     """AI 智慧课: 用接口版 ExamCtx 按知识点刷计分考试，并独立调度综合考试扫描."""
-    enum_fn = _av("enumerate_nodes", enumerate_nodes)
-    build_api_fn = _av("build_page_exam_api", build_page_exam_api)
-    runner_cls = _av("ExamRunner", ExamRunner)
-    formal_stage_fn = _av("run_formal_exam_stage", run_formal_exam_stage)
-
     summary: dict = {}
     api = None
     course_id = ""
@@ -418,7 +390,7 @@ async def run_exam_stage(
         if getattr(config, "enableExamApi", True):
             logger.section("接口考试")
             try:
-                payload = await enum_fn(page, course_url)
+                payload = await enumerate_nodes(page, course_url)
                 course_id = str(payload.get("courseId") or "")
                 class_id = str(payload.get("classId") or "")
                 nodes = [
@@ -427,11 +399,11 @@ async def run_exam_stage(
                 if not nodes:
                     logger.warn("没有枚举到知识点, 跳过知识点接口考试.")
                 else:
-                    api = await build_api_fn(page, config)
+                    api = await build_page_exam_api(page, config)
                     limit = getattr(config, "limitMaxTime", 0) or 0
                     deadline = time.monotonic() + limit * 60 if limit > 0 else None
                     cancel_event = resolve_cancel_event(config)
-                    runner = runner_cls(
+                    runner = ExamRunner(
                         course_id,
                         class_id,
                         api,
@@ -466,7 +438,7 @@ async def run_exam_stage(
 
         if run_formal and getattr(config, "enableFormalExamApi", True):
             try:
-                formal = await formal_stage_fn(
+                formal = await run_formal_exam_stage(
                     page,
                     course_url,
                     config,
@@ -491,13 +463,9 @@ async def run_exam_stage(
 
 async def run_formal_exam_route(page: Page, parsed: dict, config, logger) -> dict:
     """testDetail 链接: 直接按综合考试接口作答."""
-    build_api_fn = _av("build_page_exam_api", build_page_exam_api)
-    formal_cls = _av("AiFormalExamCtx", AiFormalExamCtx)
-    qp_mod = _av("quiz_page", quiz_page)
-
-    api = await build_api_fn(page, config)
+    api = await build_page_exam_api(page, config)
     try:
-        auto_submit = bool(qp_mod.llm.conf().get("auto_submit", False))
+        auto_submit = bool(quiz_page.llm.conf().get("auto_submit", False))
         task = {
             "courseId": parsed.get("courseId", ""),
             "classId": parsed.get("classId", ""),
@@ -507,7 +475,7 @@ async def run_formal_exam_route(page: Page, parsed: dict, config, logger) -> dic
         logger.info(f"检测到综合考试链接, 开始接口作答 (自动交卷={auto_submit}) ...")
         logger.event("综合考试", 状态="开始", 自动交卷=auto_submit)
         cancel_event = resolve_cancel_event(config)
-        ctx = formal_cls.from_task(
+        ctx = AiFormalExamCtx.from_task(
             api, task, auto_submit=auto_submit, cancel_event=cancel_event
         )
         try:
@@ -535,22 +503,17 @@ async def run_learn_page_route(
     page: Page, parsed: dict, config, logger, playback_enabled
 ) -> dict:
     """learnPage 单知识点链接: 先补资源, 再只对该节点跑接口考试."""
-    build_url_fn = _av("build_learn_url", build_learn_url)
-    complete_fn = _av("complete_resources_for_node", complete_resources_for_node)
-    build_api_fn = _av("build_page_exam_api", build_page_exam_api)
-    runner_cls = _av("ExamRunner", ExamRunner)
-
     course_id = str(parsed.get("courseId", ""))
     node_uid = str(parsed.get("nodeUid", ""))
     class_id = str(parsed.get("classId", ""))
     if not course_id or not node_uid or not class_id:
         logger.warn("learnPage 链接缺少 courseId/nodeUid/classId, 已跳过.")
         return {}
-    learn_url = build_url_fn(course_id, node_uid, class_id)
+    learn_url = build_learn_url(course_id, node_uid, class_id)
     if getattr(config, "quizOnlyMode", False):
         logger.info("做题模式下跳过知识点资源播放，直接进入接口考试...")
     elif not getattr(config, "reviewMode", False):
-        result = await complete_fn(
+        result = await complete_resources_for_node(
             page, learn_url, config, logger, playback_enabled, time.monotonic()
         )
         logger.event(
@@ -562,12 +525,12 @@ async def run_learn_page_route(
         )
     if not getattr(config, "enableExamApi", True):
         return {}
-    api = await build_api_fn(page, config)
+    api = await build_page_exam_api(page, config)
     try:
         limit = getattr(config, "limitMaxTime", 0) or 0
         deadline = time.monotonic() + limit * 60 if limit > 0 else None
         cancel_event = resolve_cancel_event(config)
-        runner = runner_cls(
+        runner = ExamRunner(
             course_id,
             class_id,
             api,
@@ -599,13 +562,9 @@ async def run_task_url(
     page: Page, course_url: str, parsed: dict, config, logger, playback_enabled
 ) -> dict:
     """执行 dohomework/doexam/hikeHomework/hikeExam/testDetail/learnPage 链接对应的任务."""
-    hw_mod = _av("homework", homework)
-    formal_route_fn = _av("run_formal_exam_route", run_formal_exam_route)
-    learn_route_fn = _av("run_learn_page_route", run_learn_page_route)
-
     kind = parsed.get("kind", "")
     if kind in (KIND_HOMEWORK, KIND_EXAM):
-        stats = await hw_mod.auto_answer_homework(page, config=config)
+        stats = await homework.auto_answer_homework(page, config=config)
         logger.event(
             "任务链接",
             类型=kind,
@@ -614,7 +573,7 @@ async def run_task_url(
         )
         return stats
     if kind in (KIND_HIKE_HOMEWORK, KIND_HIKE_EXAM):
-        stats = await hw_mod.auto_answer_hike_homework(
+        stats = await homework.auto_answer_hike_homework(
             page, config=config, parsed=parsed
         )
         logger.event(
@@ -625,8 +584,9 @@ async def run_task_url(
         )
         return stats
     if kind == KIND_HIKE_HOMEWORK_LIST:
-        hike_stage_fn = _av("run_hike_assessment_stage", run_hike_assessment_stage)
-        summary = await hike_stage_fn(page, course_url, parsed, config, logger)
+        summary = await run_hike_assessment_stage(
+            page, course_url, parsed, config, logger
+        )
         hw_bucket = (summary or {}).get("homework") or {}
         logger.event(
             "任务链接",
@@ -637,19 +597,16 @@ async def run_task_url(
         )
         return summary
     if kind == KIND_TEST_DETAIL:
-        return await formal_route_fn(page, parsed, config, logger)
-    return await learn_route_fn(
+        return await run_formal_exam_route(page, parsed, config, logger)
+    return await run_learn_page_route(
         page, parsed, config, logger, playback_enabled
     )
 
 
 async def run_mastery_stage(page: Page, course_url: str, config, logger) -> dict:
     """AI 智慧课: 视频刷完后, 把每个知识点的掌握度刷到目标值."""
-    enum_fn = _av("enumerate_nodes", enumerate_nodes)
-    mastery_fn = _av("run_course_mastery", run_course_mastery)
-
     logger.section("掌握度提升")
-    payload = await enum_fn(page, course_url)
+    payload = await enumerate_nodes(page, course_url)
     nodes = payload.get("nodes") or []
     free_count = sum(1 for node in nodes if is_free_exam(node))
     logger.event("知识点枚举", 总数=len(nodes), 免考=free_count)
@@ -662,7 +619,7 @@ async def run_mastery_stage(page: Page, course_url: str, config, logger) -> dict
     )
     target = int(config.masteryTarget)
     logger.info(f"开始刷掌握度: 知识点 {len(nodes)} 个, 目标 {target}%")
-    summary = await mastery_fn(
+    summary = await run_course_mastery(
         page,
         nodes,
         payload["courseId"],
@@ -731,7 +688,8 @@ def _record_course_mastery(course_url: str, summary: dict, target: int, logger) 
                 loaded = json.loads(path.read_text(encoding="utf-8-sig"))
                 if isinstance(loaded, dict):
                     payload = loaded
-            except Exception:
+            except Exception as exc:
+                logger.debug(f"读取旧课程掌握度记录失败，将重建: {exc}")
                 payload = {}
         key = str(course_url or "").strip()
         if not key:
@@ -759,8 +717,8 @@ def _record_course_mastery(course_url: str, summary: dict, target: int, logger) 
             if os.path.exists(temp_path):
                 try:
                     os.remove(temp_path)
-                except OSError:
-                    pass
+                except OSError as rm_exc:
+                    logger.debug(f"清理临时掌握度文件失败 ({temp_path}): {rm_exc}")
             raise
         logger.event("掌握度记录", 文件=str(path), 达标=f"{done}/{total}", 平均掌握度=average)
     except Exception as exc:  # noqa: BLE001

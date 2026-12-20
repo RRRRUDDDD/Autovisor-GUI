@@ -702,10 +702,10 @@ class PlaywrightKeeperAndExamCookieSyncTests(unittest.IsolatedAsyncioTestCase):
         sync_mock = mock.MagicMock()
         with (
             mock.patch.object(
-                Autovisor, "build_page_zhs_client", mock.AsyncMock(return_value=client)
+                za, "build_page_zhs_client", mock.AsyncMock(return_value=client)
             ),
             mock.patch.object(
-                Autovisor,
+                za,
                 "resolve_zhidao_course_meta",
                 return_value={
                     "recruitId": "R1",

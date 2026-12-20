@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import Autovisor
+from modules.stages import ai_smart_stage, zhidao_assessment
 from modules.url_router import (
     KIND_EXAM,
     KIND_HIKE_EXAM,
@@ -98,9 +99,9 @@ class TaskUrlDispatchTests(unittest.IsolatedAsyncioTestCase):
             formal = AsyncMock()
             learn = AsyncMock()
             with (
-                patch.object(Autovisor.homework, "auto_answer_homework", handler),
-                patch.object(Autovisor, "run_formal_exam_route", formal),
-                patch.object(Autovisor, "run_learn_page_route", learn),
+                patch.object(ai_smart_stage.homework, "auto_answer_homework", handler),
+                patch.object(ai_smart_stage, "run_formal_exam_route", formal),
+                patch.object(ai_smart_stage, "run_learn_page_route", learn),
             ):
                 stats = await Autovisor.run_task_url(
                     None, url, parsed, _config(), logger, None
@@ -123,10 +124,10 @@ class TaskUrlDispatchTests(unittest.IsolatedAsyncioTestCase):
             formal = AsyncMock()
             learn = AsyncMock()
             with (
-                patch.object(Autovisor.homework, "auto_answer_hike_homework", hike_handler),
-                patch.object(Autovisor.homework, "auto_answer_homework", homework_handler),
-                patch.object(Autovisor, "run_formal_exam_route", formal),
-                patch.object(Autovisor, "run_learn_page_route", learn),
+                patch.object(ai_smart_stage.homework, "auto_answer_hike_homework", hike_handler),
+                patch.object(ai_smart_stage.homework, "auto_answer_homework", homework_handler),
+                patch.object(ai_smart_stage, "run_formal_exam_route", formal),
+                patch.object(ai_smart_stage, "run_learn_page_route", learn),
             ):
                 stats = await Autovisor.run_task_url(
                     None, url, parsed, _config(), logger, None
@@ -150,7 +151,7 @@ class TaskUrlDispatchTests(unittest.IsolatedAsyncioTestCase):
                 "homework": {"found": 2, "done": 2, "skipped": 0, "failed": 0, "details": []},
             }
         )
-        with patch.object(Autovisor, "run_hike_assessment_stage", hike_stage):
+        with patch.object(ai_smart_stage, "run_hike_assessment_stage", hike_stage):
             summary = await Autovisor.run_task_url(
                 None, HIKE_HOMEWORK_LIST_URL, parsed, _config(), logger, None
             )
@@ -165,8 +166,8 @@ class TaskUrlDispatchTests(unittest.IsolatedAsyncioTestCase):
         formal = AsyncMock(return_value={"success": True})
         homework_handler = AsyncMock()
         with (
-            patch.object(Autovisor, "run_formal_exam_route", formal),
-            patch.object(Autovisor.homework, "auto_answer_homework", homework_handler),
+            patch.object(ai_smart_stage, "run_formal_exam_route", formal),
+            patch.object(ai_smart_stage.homework, "auto_answer_homework", homework_handler),
         ):
             await Autovisor.run_task_url(
                 None, TEST_DETAIL_URL, parsed, _config(), MagicMock(), None
@@ -179,8 +180,8 @@ class TaskUrlDispatchTests(unittest.IsolatedAsyncioTestCase):
         learn = AsyncMock(return_value={})
         formal = AsyncMock()
         with (
-            patch.object(Autovisor, "run_learn_page_route", learn),
-            patch.object(Autovisor, "run_formal_exam_route", formal),
+            patch.object(ai_smart_stage, "run_learn_page_route", learn),
+            patch.object(ai_smart_stage, "run_formal_exam_route", formal),
         ):
             await Autovisor.run_task_url(
                 None, LEARN_PAGE_URL, parsed, _config(), MagicMock(), None
@@ -198,12 +199,12 @@ class LearnPageRouteTests(unittest.IsolatedAsyncioTestCase):
         runner = MagicMock()
         runner.run.return_value = {"done": ["200"], "skipped": [], "failed": []}
         with (
-            patch.object(Autovisor, "complete_resources_for_node", resource),
+            patch.object(ai_smart_stage, "complete_resources_for_node", resource),
             patch.object(
-                Autovisor, "build_page_exam_api", AsyncMock(return_value=object())
+                ai_smart_stage, "build_page_exam_api", AsyncMock(return_value=object())
             ),
-            patch.object(Autovisor, "ExamRunner", return_value=runner) as runner_cls,
-            patch.object(Autovisor, "build_learn_url", return_value="https://learn"),
+            patch.object(ai_smart_stage, "ExamRunner", return_value=runner) as runner_cls,
+            patch.object(ai_smart_stage, "build_learn_url", return_value="https://learn"),
         ):
             summary = await Autovisor.run_learn_page_route(
                 MagicMock(), parsed, _config(), MagicMock(), asyncio.Event()
@@ -218,8 +219,8 @@ class LearnPageRouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_node_uid_skips_without_side_effects(self):
         parsed = parse_url("https://ai-smart-course-student-pro.zhihuishu.com/learnPage?courseId=1&classId=2")
         with (
-            patch.object(Autovisor, "complete_resources_for_node", AsyncMock()) as resource,
-            patch.object(Autovisor, "ExamRunner") as runner,
+            patch.object(ai_smart_stage, "complete_resources_for_node", AsyncMock()) as resource,
+            patch.object(ai_smart_stage, "ExamRunner") as runner,
         ):
             summary = await Autovisor.run_learn_page_route(
                 MagicMock(), parsed, _config(), MagicMock(), asyncio.Event()
@@ -237,11 +238,11 @@ class FormalExamRouteTests(unittest.IsolatedAsyncioTestCase):
         ctx.start.return_value = (True, 5, 5)
         with (
             patch.object(
-                Autovisor, "build_page_exam_api", AsyncMock(return_value=api)
+                ai_smart_stage, "build_page_exam_api", AsyncMock(return_value=api)
             ),
-            patch.object(Autovisor, "AiFormalExamCtx") as ctx_cls,
+            patch.object(ai_smart_stage, "AiFormalExamCtx") as ctx_cls,
             patch.object(
-                Autovisor.quiz_page.llm, "conf", return_value={"auto_submit": True}
+                ai_smart_stage.quiz_page.llm, "conf", return_value={"auto_submit": True}
             ),
         ):
             ctx_cls.from_task.return_value = ctx
@@ -271,11 +272,11 @@ class FormalExamRouteTests(unittest.IsolatedAsyncioTestCase):
         ctx.start.return_value = (False, 4, 4)
         with (
             patch.object(
-                Autovisor, "build_page_exam_api", AsyncMock(return_value=api)
+                ai_smart_stage, "build_page_exam_api", AsyncMock(return_value=api)
             ),
-            patch.object(Autovisor, "AiFormalExamCtx") as ctx_cls,
+            patch.object(ai_smart_stage, "AiFormalExamCtx") as ctx_cls,
             patch.object(
-                Autovisor.quiz_page.llm, "conf", return_value={"auto_submit": False}
+                ai_smart_stage.quiz_page.llm, "conf", return_value={"auto_submit": False}
             ),
         ):
             ctx_cls.from_task.return_value = ctx
@@ -383,11 +384,11 @@ class FormalExamRouteTests(unittest.IsolatedAsyncioTestCase):
         logger = MagicMock()
         formal_result = {"found": 1, "done": 1, "submitted": 0, "failed": 0, "details": []}
         with (
-            patch.object(Autovisor, "enumerate_nodes", AsyncMock()) as enum_nodes,
-            patch.object(Autovisor, "ExamRunner") as runner_cls,
-            patch.object(Autovisor, "build_page_exam_api", AsyncMock(return_value=api)) as build_api,
-            patch.object(Autovisor, "run_formal_exam_tasks", return_value=formal_result) as run_formal,
-            patch.object(Autovisor.quiz_page.llm, "conf", return_value={"auto_submit": False}),
+            patch.object(ai_smart_stage, "enumerate_nodes", AsyncMock()) as enum_nodes,
+            patch.object(ai_smart_stage, "ExamRunner") as runner_cls,
+            patch.object(ai_smart_stage, "build_page_exam_api", AsyncMock(return_value=api)) as build_api,
+            patch.object(ai_smart_stage, "run_formal_exam_tasks", return_value=formal_result) as run_formal,
+            patch.object(ai_smart_stage.quiz_page.llm, "conf", return_value={"auto_submit": False}),
         ):
             summary = await Autovisor.run_exam_stage(
                 MagicMock(),
@@ -409,14 +410,14 @@ class FormalExamRouteTests(unittest.IsolatedAsyncioTestCase):
         formal_result = {"found": 1, "done": 1, "submitted": 1, "failed": 0, "details": []}
         with (
             patch.object(
-                Autovisor,
+                ai_smart_stage,
                 "enumerate_nodes",
                 AsyncMock(return_value={"courseId": "100", "classId": "200", "nodes": []}),
             ) as enum_nodes,
-            patch.object(Autovisor, "ExamRunner") as runner_cls,
-            patch.object(Autovisor, "build_page_exam_api", AsyncMock(return_value=api)) as build_api,
-            patch.object(Autovisor, "run_formal_exam_tasks", return_value=formal_result) as run_formal,
-            patch.object(Autovisor.quiz_page.llm, "conf", return_value={"auto_submit": True}),
+            patch.object(ai_smart_stage, "ExamRunner") as runner_cls,
+            patch.object(ai_smart_stage, "build_page_exam_api", AsyncMock(return_value=api)) as build_api,
+            patch.object(ai_smart_stage, "run_formal_exam_tasks", return_value=formal_result) as run_formal,
+            patch.object(ai_smart_stage.quiz_page.llm, "conf", return_value={"auto_submit": True}),
         ):
             summary = await Autovisor.run_exam_stage(
                 MagicMock(),
@@ -549,9 +550,9 @@ class ZhidaoSharedCourseAssessmentTests(unittest.IsolatedAsyncioTestCase):
             homeworkMaxRedo=3,
         )
         with (
-            patch.object(Autovisor, "build_page_zhs_client", AsyncMock(return_value=client)),
+            patch.object(zhidao_assessment, "build_page_zhs_client", AsyncMock(return_value=client)),
             patch.object(
-                Autovisor,
+                zhidao_assessment,
                 "resolve_zhidao_course_meta",
                 return_value={
                     "recruitId": "458533",
@@ -639,9 +640,9 @@ class ZhidaoSharedCourseAssessmentTests(unittest.IsolatedAsyncioTestCase):
         hw_worker.scan.return_value = []
         cfg = _config(enableHomeworkApi=True, enableFormalExamApi=False)
         with (
-            patch.object(Autovisor, "build_page_zhs_client", AsyncMock(return_value=client)),
+            patch.object(zhidao_assessment, "build_page_zhs_client", AsyncMock(return_value=client)),
             patch.object(
-                Autovisor,
+                zhidao_assessment,
                 "resolve_zhidao_course_meta",
                 return_value={"recruitId": "R1", "courseId": "C1", "schoolId": "S1"},
             ),
@@ -699,9 +700,9 @@ class ZhidaoSharedCourseAssessmentTests(unittest.IsolatedAsyncioTestCase):
         settle = AsyncMock(return_value=True)
         cfg = _config(enableHomeworkApi=True, enableFormalExamApi=False)
         with (
-            patch.object(Autovisor, "build_page_zhs_client", AsyncMock(return_value=client)),
+            patch.object(zhidao_assessment, "build_page_zhs_client", AsyncMock(return_value=client)),
             patch.object(
-                Autovisor,
+                zhidao_assessment,
                 "resolve_zhidao_course_meta",
                 return_value={"recruitId": "R1", "courseId": "C1", "schoolId": "SCH"},
             ),
@@ -785,9 +786,9 @@ class ZhidaoSharedCourseAssessmentTests(unittest.IsolatedAsyncioTestCase):
         vision_mock = AsyncMock(side_effect=vision_returns)
         cfg = _config(enableHomeworkApi=True, enableFormalExamApi=True)
         with (
-            patch.object(Autovisor, "build_page_zhs_client", AsyncMock(return_value=client)),
+            patch.object(zhidao_assessment, "build_page_zhs_client", AsyncMock(return_value=client)),
             patch.object(
-                Autovisor,
+                zhidao_assessment,
                 "resolve_zhidao_course_meta",
                 return_value={"recruitId": "R1", "courseId": "C1", "schoolId": "SCH"},
             ),
@@ -1158,9 +1159,9 @@ class ZhidaoSharedCourseAssessmentTests(unittest.IsolatedAsyncioTestCase):
         runner_cls = MagicMock(return_value=runner_inst)
 
         with (
-            patch.object(Autovisor, "complete_resources_for_node", complete_mock),
-            patch.object(Autovisor, "build_page_exam_api", AsyncMock(return_value=api_mock)),
-            patch.object(Autovisor, "ExamRunner", runner_cls),
+            patch.object(ai_smart_stage, "complete_resources_for_node", complete_mock),
+            patch.object(ai_smart_stage, "build_page_exam_api", AsyncMock(return_value=api_mock)),
+            patch.object(ai_smart_stage, "ExamRunner", runner_cls),
         ):
             summary = await Autovisor.run_learn_page_route(
                 page, parsed, cfg, logger, asyncio.Event()
@@ -1251,12 +1252,12 @@ class ZhidaoSharedCourseAssessmentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rc, 0)
             pw_mock.assert_not_called()
             self.assertTrue(os.path.isfile(courses_json))
-            with open(courses_json, "r", encoding="utf-8") as f:
+            with open(courses_json, encoding="utf-8") as f:
                 exported = json.load(f)
             self.assertEqual(len(exported), 1)
             self.assertEqual(exported[0]["title"], "大学物理")
 
-            with open(config_ini, "r", encoding="utf-8") as f:
+            with open(config_ini, encoding="utf-8") as f:
                 ini_text = f.read()
             self.assertIn("recruitAndCourseId=fast123", ini_text)
 

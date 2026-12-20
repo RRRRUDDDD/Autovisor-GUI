@@ -425,10 +425,10 @@ class NotStartedExamStageTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch.object(
-                Autovisor, "build_page_zhs_client", AsyncMock(return_value=client)
+                za, "build_page_zhs_client", AsyncMock(return_value=client)
             ),
             patch.object(
-                Autovisor,
+                za,
                 "resolve_zhidao_course_meta",
                 return_value={
                     "recruitId": "R1",

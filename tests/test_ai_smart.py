@@ -274,7 +274,6 @@ class AiSmartReviewModeTests(unittest.IsolatedAsyncioTestCase):
             ],
         }
         with (
-            patch("modules.stages.ai_smart_stage._av", side_effect=lambda _name, fb: fb),
             patch("modules.stages.ai_smart_stage.enumerate_nodes", AsyncMock(return_value=payload)),
             patch("modules.stages.ai_smart_stage.complete_resources_for_node", AsyncMock(side_effect=fake_complete)),
         ):
@@ -335,7 +334,6 @@ class AiSmartReviewModeTests(unittest.IsolatedAsyncioTestCase):
         payload = {"courseId": "100", "classId": "200", "nodes": nodes}
         fake_api = Mock()
         with (
-            patch("modules.stages.ai_smart_stage._av", side_effect=lambda _name, fb: fb),
             patch("modules.stages.ai_smart_stage.enumerate_nodes", AsyncMock(return_value=payload)),
             patch("modules.stages.ai_smart_stage.build_page_exam_api", AsyncMock(return_value=fake_api)),
             patch("modules.stages.ai_smart_stage.ExamRunner", _SpyRunner),
@@ -358,7 +356,6 @@ class AiSmartReviewModeTests(unittest.IsolatedAsyncioTestCase):
 
         mastery_spy = AsyncMock(return_value={"done": [], "skipped": [], "failed": []})
         with (
-            patch("modules.stages.ai_smart_stage._av", side_effect=lambda _name, fb: fb),
             patch("modules.stages.ai_smart_stage.enumerate_nodes", AsyncMock(return_value=payload)),
             patch("modules.stages.ai_smart_stage.run_course_mastery", mastery_spy),
         ):
@@ -482,7 +479,6 @@ class AiSmartReviewModeTests(unittest.IsolatedAsyncioTestCase):
             ],
         }
         with (
-            patch("modules.stages.ai_smart_stage._av", side_effect=lambda _name, fb: fb),
             patch("modules.stages.ai_smart_stage.enumerate_nodes", AsyncMock(return_value=payload)),
             patch("modules.stages.ai_smart_stage.build_page_exam_api", AsyncMock(return_value=api)),
             patch("modules.stages.ai_smart_stage.complete_resources_for_node", AsyncMock(side_effect=fake_dom)),
@@ -552,7 +548,6 @@ class AiSmartReviewModeTests(unittest.IsolatedAsyncioTestCase):
             "nodes": [{"nodeUid": "n_missing", "name": "缺UID节点", "freeExam": 1}],
         }
         with (
-            patch("modules.stages.ai_smart_stage._av", side_effect=lambda _name, fb: fb),
             patch("modules.stages.ai_smart_stage.enumerate_nodes", AsyncMock(return_value=payload)),
             patch("modules.stages.ai_smart_stage.build_page_exam_api", AsyncMock(return_value=api)),
             patch("modules.stages.ai_smart_stage.complete_resources_for_node", AsyncMock(side_effect=fake_dom)),

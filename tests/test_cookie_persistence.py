@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 import Autovisor
+from modules import auth_flow
 
 
 class _Logger:
@@ -34,9 +35,9 @@ class CookiePersistenceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.logger = _Logger()
         self.logger_patch = mock.patch.object(
-            Autovisor, "logger", self.logger, create=True
+            auth_flow, "_logger", self.logger
         )
-        self.save_patch = mock.patch.object(Autovisor, "save_cookies")
+        self.save_patch = mock.patch.object(auth_flow, "save_cookies")
         self.logger_patch.start()
         self.save_cookies = self.save_patch.start()
         self.addCleanup(self.logger_patch.stop)

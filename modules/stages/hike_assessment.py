@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 import time
 from urllib.parse import quote
 
@@ -39,14 +38,6 @@ HIKE_EXERCISE_URL_PREFIX = (
 _API_TIMEOUT = 15
 _DEFAULT_PAGE_SIZE = 20
 _MAX_PAGES = 20
-
-
-def _av(name: str, fallback):
-    """兼容测试通过 patch.object(Autovisor, ...) 替换运行时依赖。"""
-    mod = sys.modules.get("Autovisor")
-    if mod is not None and hasattr(mod, name):
-        return getattr(mod, name)
-    return fallback
 
 
 def build_hike_homework_list_url(course_id: str) -> str:
@@ -453,8 +444,9 @@ async def _fetch_hike_homeworks_via_browser(
         if current_list.get("courseId") != course_id:
             try:
                 await page.goto(list_url, wait_until="domcontentloaded", timeout=30000)
-            except PlaywrightTimeoutError:
-                pass
+            except PlaywrightTimeoutError as exc:
+                if logger:
+                    logger.debug(f"加载校内课作业列表页超时，继续等待内容渲染: {exc}")
         if is_login_page(str(getattr(page, "url", "") or "")):
             return False, []
         try:
@@ -463,8 +455,9 @@ async def _fetch_hike_homeworks_via_browser(
                 state="attached",
                 timeout=10000,
             )
-        except PlaywrightTimeoutError:
-            pass
+        except PlaywrightTimeoutError as exc:
+            if logger:
+                logger.debug(f"等待校内课作业列表元素超时，继续尝试页内提取: {exc}")
         if is_login_page(str(getattr(page, "url", "") or "")):
             return False, []
 
@@ -551,11 +544,9 @@ async def run_hike_assessment_stage(
     if not course_id:
         return summary
 
-    hw_mod = _av("homework", homework)
-    qp_mod = _av("quiz_page", quiz_page)
     cancel_event = resolve_cancel_event(config)
     proxy = str(getattr(config, "proxy", "") or "").strip()
-    auto_submit = bool(qp_mod.llm.conf().get("auto_submit", False))
+    auto_submit = bool(quiz_page.llm.conf().get("auto_submit", False))
 
     logger.section("校内课作业")
     hw_summary = summary["homework"]
@@ -663,7 +654,7 @@ async def run_hike_assessment_stage(
             if is_login_page(str(getattr(page, "url", "") or "")):
                 raise RuntimeError("跳转作业页时登录状态已失效")
 
-            stats = await hw_mod.auto_answer_hike_homework(
+            stats = await homework.auto_answer_hike_homework(
                 page, config=config, parsed=parse_url(item_url)
             )
             stats = stats if isinstance(stats, dict) else {}

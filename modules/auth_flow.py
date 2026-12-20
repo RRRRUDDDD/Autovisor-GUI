@@ -25,7 +25,6 @@ from modules.login import (
 from modules.qr_login import qr_login_for_cookies
 from modules.runtime_bootstrap import RunContext
 from modules.slider import captcha_visible, slider_verify
-_ORIGINAL_SLIDER_VERIFY = slider_verify
 from modules.utils import (
     clear_cookies,
     filter_zhihuishu_cookies,
@@ -33,6 +32,8 @@ from modules.utils import (
     save_cookies,
 )
 from modules.zhs_api import SessionStatus, ZhsApiClient
+
+_ORIGINAL_SLIDER_VERIFY = slider_verify
 
 # 运行期间周期性落盘 Cookies 的间隔(秒): 服务器中途续期后, 崩溃/断电也不丢凭证
 COOKIE_SYNC_INTERVAL_SECONDS = 300
@@ -58,21 +59,14 @@ class CaptchaBlockedError(RuntimeError):
         self.rounds = rounds
 
 
-def _resolve_av_attr(name: str, fallback):
-    mod = sys.modules.get("Autovisor")
-    if mod is not None and hasattr(mod, name):
-        return getattr(mod, name)
-    return fallback
-
-
-def _get_logger():
-    return _resolve_av_attr("logger", _logger)
+def _get_logger(logger=None):
+    return logger if logger is not None else _logger
 
 
 def _get_cookie_path(ctx: RunContext | None = None) -> str:
     if ctx is not None and ctx.cookie_path:
         return ctx.cookie_path
-    return _resolve_av_attr("COOKIE_PATH", get_runtime_path("data", "cookies.json"))
+    return get_runtime_path("data", "cookies.json")
 
 
 def _cookies_signature(cookies):
@@ -99,13 +93,15 @@ def remember_login_cookies(cookies, *, ctx: RunContext | None = None) -> None:
 
 
 async def persist_login_cookies(
-    context: BrowserContext, *, ctx: RunContext | None = None
+    context: BrowserContext,
+    *,
+    ctx: RunContext | None = None,
+    logger=None,
 ) -> None:
     """凭证有变化时才写盘: 登录完成、Cookie 续期后立即保存, 中断也不丢。"""
     global _saved_cookies_sig
-    log = _get_logger()
+    log = logger if logger is not None else _get_logger()
     cookie_path = _get_cookie_path(ctx)
-    save_fn = _resolve_av_attr("save_cookies", save_cookies)
     # 按域名筛选而非固定 URL 列表, 新子域下发 cookies 也能收进来
     cookies = filter_zhihuishu_cookies(await context.cookies())
     signature = _cookies_signature(cookies)
@@ -113,7 +109,7 @@ async def persist_login_cookies(
     if signature is None or signature == prev_sig:
         return
     try:
-        save_fn(cookies, cookie_path)
+        save_cookies(cookies, cookie_path)
     except Exception as exc:
         log.log_exception("保存登录 Cookies 失败.", exc)
         return
@@ -124,17 +120,22 @@ async def persist_login_cookies(
 
 
 async def periodic_cookie_sync(
-    context: BrowserContext, *, ctx: RunContext | None = None
+    context: BrowserContext,
+    *,
+    ctx: RunContext | None = None,
+    logger=None,
 ) -> None:
     """运行期间周期性落盘 Cookies, 与 persist_login_cookies 共用变更检测, 无变化时不写盘。"""
     while True:
         await asyncio.sleep(COOKIE_SYNC_INTERVAL_SECONDS)
         try:
-            await persist_login_cookies(context, ctx=ctx)
+            await persist_login_cookies(context, ctx=ctx, logger=logger)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            _get_logger().log_exception("周期保存登录 Cookies 失败.", exc)
+            (logger if logger is not None else _get_logger()).log_exception(
+                "周期保存登录 Cookies 失败.", exc
+            )
 
 
 def _resolve_login_timeout_ms(config) -> float | None:
@@ -172,18 +173,21 @@ async def _capture_login_timeout_diagnostics(page: Page, log):
     detail = None
     try:
         detail = await describe_login_error(page)
-    except Exception:
+    except Exception as exc:
+        log.debug(f"采集登录错误提示失败: {exc}")
         detail = None
     unsupported = None
     try:
         from modules.captcha_router import describe_other_mode
 
         unsupported = await describe_other_mode(page)
-    except Exception:
+    except Exception as exc:
+        log.debug(f"采集风控验证类型失败: {exc}")
         unsupported = None
     try:
         blocked = bool(await captcha_visible(page))
-    except Exception:
+    except Exception as exc:
+        log.debug(f"检测安全验证弹窗可见性失败: {exc}")
         blocked = False
     screenshot_path = None
     shot_fn = getattr(page, "screenshot", None)
@@ -199,16 +203,17 @@ async def _capture_login_timeout_diagnostics(page: Page, log):
             if os.name != "nt" and os.path.exists(candidate):
                 os.chmod(candidate, 0o600)
             screenshot_path = candidate
-        except Exception:
+        except Exception as exc:
+            log.debug(f"保存登录超时诊断截图失败: {exc}")
             screenshot_path = None
     return current_url, detail, unsupported, blocked, screenshot_path
 
 
 async def report_login_error_later(
-    page: Page, captcha_task: asyncio.Task | None = None
+    page: Page, captcha_task: asyncio.Task | None = None, *, logger=None
 ) -> None:
     """提交账号密码后若仍停留在登录页, 收集并输出页面错误提示。"""
-    log = _get_logger()
+    log = logger if logger is not None else _get_logger()
     await page.wait_for_timeout(6000)
     if not is_login_page(page.url):
         return
@@ -219,8 +224,8 @@ async def report_login_error_later(
                 await captcha_task
             except asyncio.CancelledError:
                 return
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug(f"等待首轮验证码任务结束时捕获异常: {exc}")
             await page.wait_for_timeout(2000)
             if not is_login_page(page.url):
                 return
@@ -258,12 +263,15 @@ def _has_slider_modules(modules) -> bool:
     )
 
 
-async def _detect_unsupported_captcha(page: Page) -> str | None:
+async def _detect_unsupported_captcha(page: Page, *, logger=None) -> str | None:
     try:
         from modules.captcha_router import describe_other_mode
 
         return await describe_other_mode(page)
-    except Exception:
+    except Exception as exc:
+        (logger if logger is not None else _get_logger()).debug(
+            f"检测不支持的安全验证类型失败: {exc}"
+        )
         return None
 
 
@@ -278,6 +286,7 @@ async def _guard_login_captcha(
     poll_seconds: float | None = None,
     fail_fast: bool = True,
     allow_resubmit: bool = True,
+    logger=None,
 ) -> None:
     """登录等待期间闭环处理安全验证。
 
@@ -291,7 +300,7 @@ async def _guard_login_captcha(
        继续等待用户手动完成。
     一旦页面离开登录域名立刻结束。
     """
-    log = _get_logger()
+    log = logger if logger is not None else _get_logger()
     rounds_limit = CAPTCHA_GUARD_MAX_ROUNDS if max_rounds is None else int(max_rounds)
     submits_limit = (
         CAPTCHA_GUARD_MAX_SUBMITS if max_submits is None else int(max_submits)
@@ -449,8 +458,9 @@ async def auto_login(
     modules=None,
     *,
     ctx: RunContext | None = None,
+    logger=None,
 ) -> None:
-    log = _get_logger()
+    log = logger if logger is not None else _get_logger()
     cookie_path = _get_cookie_path(ctx)
     wait_start = time.time()
     if not is_login_page(page.url):
@@ -515,7 +525,9 @@ async def auto_login(
             slider_verify(page, modules or [None, None])
         )
     error_task = (
-        asyncio.create_task(report_login_error_later(page, captcha_task=captcha_task))
+        asyncio.create_task(
+            report_login_error_later(page, captcha_task=captcha_task, logger=logger)
+        )
         if login_submitted
         else None
     )
@@ -528,6 +540,7 @@ async def auto_login(
                 config=config,
                 fail_fast=login_timeout_ms is not None,
                 allow_resubmit=login_submitted,
+                logger=logger,
             )
         )
         if config.enableAutoCaptcha and login_submitted and slider_available
@@ -586,16 +599,19 @@ async def auto_login(
 
     log.event("登录完成", 耗时=f"{time.time() - wait_start:.1f}s", 地址=page.url)
     log.event("人工介入", 状态="已解除", 原因="登录完成")
-    await persist_login_cookies(context, ctx=ctx)
+    await persist_login_cookies(context, ctx=ctx, logger=logger)
     log.info(f"已保存登录凭证到: {cookie_path},下次可免密登录.")
 
 
-def _verify_cookie_status(cookies, proxy: str = "") -> SessionStatus:
+def _verify_cookie_status(cookies, proxy: str = "", *, logger=None) -> SessionStatus:
     """使用 CAS + getLoginUserInfo 二次校验 Cookie 状态，异常时视为不可用避免误删凭证。"""
     try:
         with ZhsApiClient(cookies, proxy=proxy) as client:
             return client.verify_session_status()
-    except Exception:
+    except Exception as exc:
+        (logger if logger is not None else _get_logger()).debug(
+            f"二次校验 Cookie 会话状态失败: {exc}"
+        )
         return SessionStatus.UNAVAILABLE
 
 
@@ -607,8 +623,9 @@ async def ensure_login(
     modules=None,
     *,
     ctx: RunContext | None = None,
+    logger=None,
 ) -> bool:
-    log = _get_logger()
+    log = logger if logger is not None else _get_logger()
     cookie_path = _get_cookie_path(ctx)
     if cookies:
         log.info("正在校验 Cookies 登录状态...")
@@ -620,7 +637,7 @@ async def ensure_login(
         if not is_login_page(page.url):
             log.info("使用Cookies登录成功!")
             log.event("登录状态", 结果="Cookies 有效", 地址=page.url)
-            await persist_login_cookies(context, ctx=ctx)
+            await persist_login_cookies(context, ctx=ctx, logger=logger)
             return True
         status = await asyncio.to_thread(
             _verify_cookie_status, cookies, getattr(config, "proxy", "")
@@ -638,13 +655,13 @@ async def ensure_login(
             if callable(clear_ctx_cookies):
                 try:
                     await clear_ctx_cookies()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.debug(f"清理浏览器上下文 Cookies 失败: {exc}")
             if is_login_page(page.url):
                 try:
                     await page.goto(config.login_url, wait_until="domcontentloaded")
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.debug(f"失效凭证清理后刷新登录页失败: {exc}")
         elif status is SessionStatus.UNAVAILABLE:
             log.warn(
                 "校验登录状态时网络波动或服务端异常, 已保留本地 Cookies 不予删除, 将继续登录流程.",
@@ -661,18 +678,22 @@ async def ensure_login(
     if not has_auto_login_credentials(config):
         log.info("请手动填写登录信息...")
     log.info("正在等待登录完成...")
-    await auto_login(context, page, config, modules, ctx=ctx)
+    if logger is not None:
+        await auto_login(context, page, config, modules, ctx=ctx, logger=logger)
+    else:
+        await auto_login(context, page, config, modules, ctx=ctx)
     log.info("登录成功!")
     return False
 
 
-async def maybe_qr_login(config, cookies, *, ctx: RunContext | None = None):
+async def maybe_qr_login(
+    config, cookies, *, ctx: RunContext | None = None, logger=None
+):
     """启用二维码登录且本地无可用 Cookie 时，先通过终端/图片扫码换取 Cookies。"""
     if cookies or not getattr(config, "qr_login", False):
         return cookies
-    log = _get_logger()
+    log = logger if logger is not None else _get_logger()
     cookie_path = _get_cookie_path(ctx)
-    save_fn = _resolve_av_attr("save_cookies", save_cookies)
     log.info("已启用二维码登录，正在获取智慧树登录二维码...", shift=True)
     show_in_terminal = bool(
         getattr(config, "qr_terminal", False) or not getattr(config, "qr_save_dir", "")
@@ -687,7 +708,7 @@ async def maybe_qr_login(config, cookies, *, ctx: RunContext | None = None):
     )
     if new_cookies:
         try:
-            save_fn(new_cookies, cookie_path)
+            save_cookies(new_cookies, cookie_path)
             remember_login_cookies(new_cookies, ctx=ctx)
             log.info(
                 f"二维码登录成功，已保存 {len(new_cookies)} 条凭证到: {cookie_path}",
@@ -698,9 +719,11 @@ async def maybe_qr_login(config, cookies, *, ctx: RunContext | None = None):
     return new_cookies
 
 
-def save_credentials_to_config(config_path: str, username: str, password: str) -> bool:
+def save_credentials_to_config(
+    config_path: str, username: str, password: str, *, logger=None
+) -> bool:
     """把账号密码写回 config.ini, 只替换目标行, 保留文件中的其余内容和注释。"""
-    log = _get_logger()
+    log = logger if logger is not None else _get_logger()
     raw = None
     used_encoding = "utf-8"
     for encoding in ("utf-8-sig", "gbk"):
@@ -736,13 +759,13 @@ def save_credentials_to_config(config_path: str, username: str, password: str) -
     return True
 
 
-def ensure_credentials(config) -> None:
+def ensure_credentials(config, *, logger=None) -> None:
     """配置文件未填登录凭据时, 在终端引导输入并回存, 之后即可全自动登录。"""
     if has_auto_login_credentials(config):
         return
     if not config.config_path or not sys.stdin.isatty() or not sys.stdout.isatty():
         return
-    log = _get_logger()
+    log = logger if logger is not None else _get_logger()
     try:
         log.info("配置文件未填写账号密码,现在输入一次即可永久自动登录(直接回车可跳过).", shift=True)
         username = input("请输入账号(手机号): ").strip()
@@ -754,7 +777,7 @@ def ensure_credentials(config) -> None:
     except (EOFError, KeyboardInterrupt):
         log.info("", shift=True)
         return
-    if save_credentials_to_config(config.config_path, username, password):
+    if save_credentials_to_config(config.config_path, username, password, logger=log):
         log.event("自动登录", 方式="账号密码", 状态="已保存到配置文件", 文件=config.config_path)
     config.username = username
     config.password = password
