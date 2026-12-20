@@ -271,7 +271,7 @@ pub fn render_ini_str(cfg: &AutovisorConfig) -> String {
             "autoHideOnBlurSeconds = {}",
             cfg.auto_hide_on_blur_seconds.min(3600)
         ),
-        ";AI智慧课: 是否每次都重新检查所有资源(关闭=只补查漏项, 已完成课程重跑更快)".to_string(),
+        ";AI智慧课: 是否每次都重新检查所有资源(默认:True; 开启=全量复核不易漏项但更耗时, 关闭=只补查漏项/失败项更省时但少一层兜底)".to_string(),
         format!(
             "fullResourceRecheck = {}",
             format_bool(cfg.full_resource_recheck)

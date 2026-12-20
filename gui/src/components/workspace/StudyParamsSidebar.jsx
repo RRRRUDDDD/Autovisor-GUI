@@ -294,7 +294,16 @@ const StudyParamsSidebar = memo(function StudyParamsSidebar({
                 checked={config.fullResourceRecheck !== false}
                 onChange={(fullResourceRecheck) => updateField({ fullResourceRecheck })}
                 label="每次重新检查所有资源"
-                description="关闭后仅补查上次漏项，重跑更省时"
+                description={
+                  <>
+                    <span className="block">
+                      开：全量复核全部知识点，不易漏项，但重复检查耗时较长
+                    </span>
+                    <span className="block">
+                      关：仅补查漏项与失败项，重跑省时，可能漏掉未同步或新增资源
+                    </span>
+                  </>
+                }
               />
               <Switch
                 id="shutdownOnComplete"
