@@ -396,10 +396,14 @@ jobs:
     container:
       image: ubuntu:22.04
     timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
     env:
       DEBIAN_FRONTEND: noninteractive
       TZ: UTC
       PYTHONUTF8: "1"
+      UV_LINK_MODE: copy
       APP_VERSION: ${{ needs.validate-version.outputs.app_version }}
       RELEASE_TAG: ${{ needs.validate-version.outputs.release_tag }}
     steps:
@@ -480,7 +484,7 @@ jobs:
           (cd gui && npx tauri build --bundles deb)
 
           mkdir -p dist
-          DEB_SRC=$(find gui/src-tauri/target/release/bundle/deb -maxdepth 1 -name "*.deb" -type f | head -n 1)
+          DEB_SRC=$(find gui/src-tauri/target/release/bundle/deb -maxdepth 1 -name "*.deb" -type f -print -quit)
           if [ -z "$DEB_SRC" ] || [ ! -f "$DEB_SRC" ]; then
             echo "未找到生成的 Linux .deb 安装包" >&2
             exit 1
@@ -532,7 +536,7 @@ jobs:
           trap 'rm -rf "$DEB_VERIFY_DIR"' EXIT
           dpkg-deb -x "$DEB_DST" "$DEB_VERIFY_DIR"
 
-          DEB_BACKEND=$(find "$DEB_VERIFY_DIR" -type f -name "autovisor-backend" | head -n 1)
+          DEB_BACKEND=$(find "$DEB_VERIFY_DIR" -type f -name "autovisor-backend" -print -quit)
           if [ -z "$DEB_BACKEND" ] || [ ! -x "$DEB_BACKEND" ]; then
             echo "DEB 包中未找到可执行的内置后端 autovisor-backend" >&2
             exit 1
