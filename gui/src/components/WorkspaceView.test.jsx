@@ -114,7 +114,7 @@ describe('WorkspaceView', () => {
     );
 
     expect(
-      screen.getByText('忽略已完成状态重播视频；设有时长上限时循环刷满每日习惯分；刷习惯分建议设为 25–30 分钟')
+      screen.getByText('忽略已完成状态重播视频，循环刷满每日习惯分（建议限时 25–30 分钟）')
     ).toBeTruthy();
     expect(screen.queryByRole('button', { name: '设为 30 分钟' })).toBeNull();
     expect(screen.queryByText(/当前时长限制为「不限」/)).toBeNull();
@@ -127,7 +127,7 @@ describe('WorkspaceView', () => {
     expect(cfg.limitMaxTime).toBe(30);
   });
 
-  it('keeps reviewMode and quizOnlyMode mutually exclusive and updates CTA copy', () => {
+  it('switches study mode via segmented radiogroup, hides video-only controls in quiz-only mode, and updates CTA copy', () => {
     let cfg = {
       ...defaultConfig(),
       courses: [sampleCourses[0]],
@@ -150,7 +150,9 @@ describe('WorkspaceView', () => {
     );
 
     expect(screen.getByRole('button', { name: /开始复习刷分/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole('checkbox', { name: /做题模式（仅作业\/考试）/ }));
+    expect(screen.getByLabelText('播放倍速')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('radio', { name: '仅做题' }));
     expect(cfg.quizOnlyMode).toBe(true);
     expect(cfg.reviewMode).toBe(false);
 
@@ -167,10 +169,12 @@ describe('WorkspaceView', () => {
 
     expect(screen.getByRole('button', { name: /开始做题检测/ })).toBeTruthy();
     expect(screen.getByText(/将按顺序检测 1 门课程的作业与考试 · 跳过刷课/)).toBeTruthy();
+    expect(screen.queryByLabelText('播放倍速')).toBeNull();
 
-    fireEvent.click(screen.getByRole('checkbox', { name: /复习模式（刷习惯分）/ }));
+    fireEvent.click(screen.getByRole('radio', { name: '复习刷分' }));
     expect(cfg.reviewMode).toBe(true);
     expect(cfg.quizOnlyMode).toBe(false);
+    expect(cfg.limitMaxTime).toBe(30);
   });
 
   it('keeps 已完成 for non-AI-smart courses at 100% and splits 资源已完成 + mastery for AI-smart courses detected by URL', () => {

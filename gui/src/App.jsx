@@ -12,7 +12,6 @@ import {
   Settings2,
   Sun,
   Moon,
-  Play,
   Download,
   X,
 } from 'lucide-react';
@@ -24,11 +23,7 @@ import ProgressView from './components/ProgressView';
 import CloseChoiceDialog from './components/CloseChoiceDialog';
 import { ScheduledShutdownBanner } from './components/ShutdownBanner';
 import { tauriApi } from './lib/tauriApi';
-import {
-  isValidLlmApiBase,
-  isValidProxyUrl,
-  normalizeConfig,
-} from './lib/configModel';
+import { normalizeConfig } from './lib/configModel';
 import { useTheme } from './lib/theme';
 import { RunStateContext } from './lib/runStateStore';
 import { useAutoSaveConfig } from './hooks/useAutoSaveConfig';
@@ -461,15 +456,6 @@ export default function App() {
   const handleBackToStudy = useCallback(() => setActiveTab('study'), []);
   const handleOpenSettings = useCallback(() => setActiveTab('settings'), []);
 
-  const enabledCount = (config.courses || []).filter((c) => c.enabled).length;
-  const canQuickStart =
-    enabledCount > 0 &&
-    isValidProxyUrl(config.proxy) &&
-    isValidLlmApiBase(config.llm?.apiBase) &&
-    !starting &&
-    !taskRunning &&
-    !refreshingCourses;
-
   const currentNav = NAV_ITEMS.find((item) => item.id === activeTab) || NAV_ITEMS[0];
   const userLabel = session?.displayName || session?.account || '已登录学员';
   const userSub =
@@ -525,40 +511,13 @@ export default function App() {
           aria-label="主导航"
           className="fixed inset-x-0 bottom-0 z-30 flex h-16 shrink-0 flex-row items-center justify-around bg-surface-container px-2 shadow-elevation-2 md:static md:h-auto md:w-[88px] md:flex-col md:justify-between md:bg-surface md:px-0 md:py-4 md:shadow-none"
         >
-          <div className="hidden flex-col items-center gap-3.5 md:flex">
+          <div className="hidden flex-col items-center md:flex">
             <div
               className="flex h-11 w-11 items-center justify-center rounded-2xl bg-primary-container text-on-primary-container"
               title="知到 · 智慧树自动化学习助手"
             >
               <GraduationCap className="h-6 w-6" aria-hidden="true" />
             </div>
-
-            <button
-              type="button"
-              onClick={taskRunning ? () => setActiveTab('progress') : handleStartStudy}
-              disabled={!taskRunning && !canQuickStart}
-              title={
-                taskRunning
-                  ? '查看运行中的学习任务'
-                  : canQuickStart
-                    ? '立即开始刷课'
-                    : '请先在「自动学习」勾选至少一门课程'
-              }
-              aria-label={taskRunning ? '查看运行中的学习任务' : '快捷开始刷课'}
-              className={`flex h-14 w-14 items-center justify-center rounded-2xl shadow-elevation-2 transition-all duration-200 ease-m3 hover:shadow-elevation-3 active:scale-95 disabled:pointer-events-none disabled:opacity-40 disabled:shadow-none ${
-                taskRunning
-                  ? 'bg-tertiary-container text-on-tertiary-container'
-                  : 'bg-primary text-on-primary'
-              }`}
-            >
-              {starting ? (
-                <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-              ) : taskRunning ? (
-                <MonitorPlay className="h-5 w-5 animate-pulse" aria-hidden="true" />
-              ) : (
-                <Play className="h-5 w-5 fill-current" aria-hidden="true" />
-              )}
-            </button>
           </div>
 
           <nav

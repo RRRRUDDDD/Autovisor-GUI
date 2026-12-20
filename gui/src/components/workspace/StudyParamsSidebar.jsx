@@ -22,9 +22,26 @@ const TIME_PRESETS = [
   { label: '60分', value: 60 },
 ];
 
+const STUDY_MODES = [
+  {
+    id: 'standard',
+    label: '标准学习',
+    description: '按队列自动播放未完成视频与文档，并处理课中弹题与作业',
+  },
+  {
+    id: 'review',
+    label: '复习刷分',
+    description: '忽略已完成状态重播视频，循环刷满每日习惯分（建议限时 25–30 分钟）',
+  },
+  {
+    id: 'quizOnly',
+    label: '仅做题',
+    description: '跳过视频与文档播放，仅检测并完成作业、考试与知识点刷题',
+  },
+];
+
 export default function StudyParamsSidebar({
   config,
-  runtime,
   enabledCount,
   proxyValid,
   llmBaseValid,
@@ -34,7 +51,6 @@ export default function StudyParamsSidebar({
   starting,
   startError,
   taskRunning,
-  hasRunHistory,
   refreshingCourses,
   onChangeConfig,
   onRetrySave,
@@ -55,6 +71,24 @@ export default function StudyParamsSidebar({
 
   const updateField = (patch) => {
     onChangeConfig((prev) => ({ ...prev, ...patch }));
+  };
+
+  const studyMode = config.quizOnlyMode
+    ? 'quizOnly'
+    : config.reviewMode
+      ? 'review'
+      : 'standard';
+  const activeModeMeta =
+    STUDY_MODES.find((item) => item.id === studyMode) || STUDY_MODES[0];
+
+  const handleSelectMode = (modeId) => {
+    if (modeId === 'review') {
+      updateField({ reviewMode: true, quizOnlyMode: false, limitMaxTime: 30 });
+    } else if (modeId === 'quizOnly') {
+      updateField({ reviewMode: false, quizOnlyMode: true });
+    } else {
+      updateField({ reviewMode: false, quizOnlyMode: false });
+    }
   };
 
   const canStart =
@@ -78,12 +112,6 @@ export default function StudyParamsSidebar({
             <SlidersHorizontal className="h-4.5 w-4.5 text-primary" aria-hidden="true" />
             <h2 className="text-[15px] font-semibold text-on-surface">学习参数</h2>
           </div>
-          {runtime?.cookieExists && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-success-container px-2.5 py-0.5 text-[11px] font-medium text-on-success-container">
-              <CheckCircle2 className="h-3 w-3" />
-              已登录免密
-            </span>
-          )}
         </div>
 
         <div
@@ -93,110 +121,118 @@ export default function StudyParamsSidebar({
           aria-label="任务参数"
         >
           <div className="space-y-3.5 pt-0.5">
-            <div className="space-y-2 rounded-2xl bg-surface-container px-3.5 py-3">
-              <div className="flex items-center justify-between">
-                <Label htmlFor="limitSpeed" className="text-on-surface">
-                  播放倍速
-                </Label>
-                <span className="rounded-full bg-primary-container px-2.5 py-0.5 font-mono text-xs font-semibold text-on-primary-container tnum">
-                  {Number(config.limitSpeed).toFixed(1)}x
-                </span>
-              </div>
-              <input
-                id="limitSpeed"
-                type="range"
-                min="0.5"
-                max="1.8"
-                step="0.1"
-                value={config.limitSpeed}
-                onChange={(e) => updateField({ limitSpeed: parseFloat(e.target.value) })}
-                className="m3-slider w-full cursor-pointer"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <div className="flex flex-wrap gap-1.5">
-                  {SPEED_PRESETS.map((spd) => {
-                    const active = Math.abs(Number(config.limitSpeed) - spd) < 0.01;
-                    return (
-                      <button
-                        key={spd}
-                        type="button"
-                        onClick={() => updateField({ limitSpeed: spd })}
-                        className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium transition-colors tnum ${
-                          active
-                            ? 'bg-secondary-container text-on-secondary-container'
-                            : 'bg-surface-container-highest/70 text-on-surface-variant hover:bg-surface-container-highest'
-                        }`}
-                      >
-                        {spd.toFixed(1)}x
-                      </button>
-                    );
-                  })}
-                </div>
-                <span className="text-[11px] text-on-surface-variant tnum">上限 1.8x</span>
-              </div>
-            </div>
-
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <Label htmlFor="limitMaxTime">单门课程时长限制（分钟）</Label>
-                <span className="text-xs text-on-surface-variant">0 = 不限制</span>
-              </div>
-              <NumberInput
-                id="limitMaxTime"
-                min={0}
-                max={1440}
-                step="5"
-                value={config.limitMaxTime}
-                onValueChange={(limitMaxTime) => updateField({ limitMaxTime })}
-                onValidityChange={(valid) => setFieldValid('limitMaxTime', valid)}
-                className="h-9"
-              />
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
-                {TIME_PRESETS.map((preset) => {
-                  const active = Number(config.limitMaxTime) === preset.value;
+              <Label>运行模式</Label>
+              <div
+                role="radiogroup"
+                aria-label="运行模式"
+                className="grid grid-cols-3 overflow-hidden rounded-full border border-outline/60"
+              >
+                {STUDY_MODES.map((item, idx) => {
+                  const active = studyMode === item.id;
                   return (
                     <button
-                      key={preset.value}
+                      key={item.id}
                       type="button"
-                      onClick={() => updateField({ limitMaxTime: preset.value })}
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors ease-m3 ${
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => handleSelectMode(item.id)}
+                      className={`flex h-9 items-center justify-center gap-1 text-xs font-medium transition-colors duration-150 ease-m3 ${
+                        idx > 0 ? 'border-l border-outline/60' : ''
+                      } ${
                         active
                           ? 'bg-secondary-container text-on-secondary-container'
-                          : 'border border-outline/50 bg-transparent text-on-surface-variant hover:bg-on-surface/[0.06]'
+                          : 'bg-transparent text-on-surface-variant hover:bg-on-surface/[0.05] hover:text-on-surface'
                       }`}
                     >
-                      {active && <Check className="h-3 w-3" strokeWidth={2.8} />}
-                      {preset.label}
+                      {active && <Check className="h-3 w-3 shrink-0" strokeWidth={2.8} />}
+                      <span>{item.label}</span>
                     </button>
                   );
                 })}
               </div>
+              <p className="text-[11px] leading-relaxed text-on-surface-variant">
+                {activeModeMeta.description}
+              </p>
             </div>
 
-            <div className="space-y-0 border-t border-outline-variant/60 pt-2">
-              <Switch
-                id="reviewMode"
-                checked={config.reviewMode === true}
-                onChange={(reviewMode) =>
-                  updateField(
-                    reviewMode ? { reviewMode: true, quizOnlyMode: false } : { reviewMode: false }
-                  )
-                }
-                label="复习模式（刷习惯分）"
-                description="忽略已完成状态重播视频；设有时长上限时循环刷满每日习惯分；刷习惯分建议设为 25–30 分钟"
-              />
-              <Switch
-                id="quizOnlyMode"
-                checked={config.quizOnlyMode === true}
-                onChange={(quizOnlyMode) =>
-                  updateField(
-                    quizOnlyMode ? { quizOnlyMode: true, reviewMode: false } : { quizOnlyMode: false }
-                  )
-                }
-                label="做题模式（仅作业/考试）"
-                description="跳过课程视频与文档播放，只检测并完成各类作业、考试与知识点刷题"
-              />
-            </div>
+            {studyMode !== 'quizOnly' && (
+              <>
+                <div className="space-y-2 rounded-2xl bg-surface-container px-3.5 py-3">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="limitSpeed" className="text-on-surface">
+                      播放倍速
+                    </Label>
+                    <span className="rounded-full bg-primary-container px-2.5 py-0.5 font-mono text-xs font-semibold text-on-primary-container tnum">
+                      {Number(config.limitSpeed).toFixed(1)}x
+                    </span>
+                  </div>
+                  <input
+                    id="limitSpeed"
+                    type="range"
+                    min="0.5"
+                    max="1.8"
+                    step="0.1"
+                    value={config.limitSpeed}
+                    onChange={(e) => updateField({ limitSpeed: parseFloat(e.target.value) })}
+                    className="m3-slider w-full cursor-pointer"
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    {SPEED_PRESETS.map((spd) => {
+                      const active = Math.abs(Number(config.limitSpeed) - spd) < 0.01;
+                      return (
+                        <button
+                          key={spd}
+                          type="button"
+                          onClick={() => updateField({ limitSpeed: spd })}
+                          className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium transition-colors tnum ${
+                            active
+                              ? 'bg-secondary-container text-on-secondary-container'
+                              : 'bg-surface-container-highest/70 text-on-surface-variant hover:bg-surface-container-highest'
+                          }`}
+                        >
+                          {spd.toFixed(1)}x
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="limitMaxTime">单门课程时长限制（分钟，0 为不限）</Label>
+                  <NumberInput
+                    id="limitMaxTime"
+                    min={0}
+                    max={1440}
+                    step="5"
+                    value={config.limitMaxTime}
+                    onValueChange={(limitMaxTime) => updateField({ limitMaxTime })}
+                    onValidityChange={(valid) => setFieldValid('limitMaxTime', valid)}
+                    className="h-9"
+                  />
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {TIME_PRESETS.map((preset) => {
+                      const active = Number(config.limitMaxTime) === preset.value;
+                      return (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          onClick={() => updateField({ limitMaxTime: preset.value })}
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors ease-m3 ${
+                            active
+                              ? 'bg-secondary-container text-on-secondary-container'
+                              : 'border border-outline/50 bg-transparent text-on-surface-variant hover:bg-on-surface/[0.06]'
+                          }`}
+                        >
+                          {active && <Check className="h-3 w-3" strokeWidth={2.8} />}
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="space-y-0 border-t border-outline-variant/60 pt-2">
               <Switch
@@ -206,33 +242,35 @@ export default function StudyParamsSidebar({
                 label="自动跳过验证码"
                 description="自动处理课中滑块与点选验证"
               />
-              <Switch
-                id="soundOff"
-                checked={config.soundOff}
-                onChange={(soundOff) => updateField({ soundOff })}
-                label="静音播放"
-                description="自动将视频音量设为 0，避免后台挂机出声"
-              />
+              {studyMode !== 'quizOnly' && (
+                <Switch
+                  id="soundOff"
+                  checked={config.soundOff}
+                  onChange={(soundOff) => updateField({ soundOff })}
+                  label="静音播放"
+                  description="自动将视频音量设为 0"
+                />
+              )}
               <Switch
                 id="enableHideWindow"
                 checked={config.enableHideWindow !== false}
                 onChange={(enableHideWindow) => updateField({ enableHideWindow })}
                 label="隐藏浏览器窗口"
-                description="移出屏幕后台学习（遇安全验证会自动前置）"
+                description="移出屏幕后台运行（遇安全验证自动前置）"
               />
               <Switch
                 id="fullResourceRecheck"
                 checked={config.fullResourceRecheck !== false}
                 onChange={(fullResourceRecheck) => updateField({ fullResourceRecheck })}
                 label="每次重新检查所有资源"
-                description="开启：每个知识点都重新点开核对，更稳、更慢；关闭：只补查上次没核对过的漏项，已完成课程重跑能省十几分钟"
+                description="关闭后仅补查上次漏项，重跑更省时"
               />
               <Switch
                 id="shutdownOnComplete"
                 checked={config.shutdownOnComplete === true}
                 onChange={(shutdownOnComplete) => updateField({ shutdownOnComplete })}
                 label="刷课任务完成后自动关机"
-                description="仅正常完成或达到单课时长上限时倒计时 60 秒自动关机；手动停止或出错不会关机"
+                description="正常完成或达时限时倒计时 60 秒关机"
               />
             </div>
           </div>
@@ -250,18 +288,18 @@ export default function StudyParamsSidebar({
             {starting ? (
               <>
                 <Loader2 className="h-4.5 w-4.5 animate-spin" aria-hidden="true" />
-                {config.quizOnlyMode
+                {studyMode === 'quizOnly'
                   ? '正在启动做题任务'
-                  : config.reviewMode
+                  : studyMode === 'review'
                     ? '正在启动复习任务'
                     : '正在启动学习任务'}
               </>
             ) : (
               <>
                 <Play className="h-4.5 w-4.5" aria-hidden="true" />
-                {config.quizOnlyMode
+                {studyMode === 'quizOnly'
                   ? '开始做题检测'
-                  : config.reviewMode
+                  : studyMode === 'review'
                     ? '开始复习刷分'
                     : '开始刷课'}
               </>
@@ -277,17 +315,11 @@ export default function StudyParamsSidebar({
               : taskRunning
                 ? '当前有任务在后台运行，可随时查看实时监控'
                 : enabledCount
-                  ? config.quizOnlyMode
+                  ? studyMode === 'quizOnly'
                     ? `将按顺序检测 ${enabledCount} 门课程的作业与考试 · 跳过刷课${config.shutdownOnComplete ? ' · 完成后自动关机' : ''}`
-                    : `将按顺序${config.reviewMode ? '复习' : '学习'} ${enabledCount} 门课程 · ${Number(config.limitSpeed).toFixed(1)}x${config.limitMaxTime > 0 ? ` · 每课 ${config.limitMaxTime} 分钟` : ' · 不限时'}${config.shutdownOnComplete ? ' · 完成后自动关机' : ''}`
+                    : `将按顺序${studyMode === 'review' ? '复习' : '学习'} ${enabledCount} 门课程 · ${Number(config.limitSpeed).toFixed(1)}x${config.limitMaxTime > 0 ? ` · 每课 ${config.limitMaxTime} 分钟` : ' · 不限时'}${config.shutdownOnComplete ? ' · 完成后自动关机' : ''}`
                   : '请至少勾选一门课程'}
         </p>
-
-        {hasRunHistory && !taskRunning && (
-          <Button variant="ghost" size="sm" className="w-full" onClick={onReturnToProgress}>
-            查看上次运行记录
-          </Button>
-        )}
 
         {startError && (
           <div

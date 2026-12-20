@@ -146,7 +146,8 @@ describe('errorDiagnosis classification and recovery guidance', () => {
     fireEvent.click(within(card).getByRole('button', { name: '前往系统设置' }));
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(within(card).getByRole('button', { name: '打开完整日志' }));
+    expect(within(card).queryByRole('button', { name: '打开完整日志' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '打开日志文件' }));
     expect(onOpenPath).toHaveBeenCalledWith('C:\\Autovisor\\logs\\Log1.txt');
   });
 });

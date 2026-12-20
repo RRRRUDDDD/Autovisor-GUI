@@ -49,60 +49,41 @@ describe('App UI flows', () => {
     expect(screen.getByText('高等数学（上）')).toBeTruthy();
     expect(screen.getByText('人工智能导论')).toBeTruthy();
     expect(screen.getByText(/已选 0 \/ 共 2/)).toBeTruthy();
-    expect(screen.getByText('复习模式（刷习惯分）')).toBeTruthy();
-    expect(screen.getByText('做题模式（仅作业/考试）')).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '标准学习' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('radio', { name: '复习刷分' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '仅做题' })).toBeTruthy();
     expect(screen.getByText('刷课任务完成后自动关机')).toBeTruthy();
     expect(screen.queryByText('AI 智慧课自动刷掌握度')).toBeNull();
     expect(screen.queryByText('运行环境与进阶配置')).toBeNull();
     const studyRegion = screen.getByRole('region', { name: '任务参数' });
     const studySwitches = Array.from(studyRegion.querySelectorAll('input[type="checkbox"]')).map((el) => el.id);
     expect(studySwitches).toEqual([
-      'reviewMode',
-      'quizOnlyMode',
       'enableAutoCaptcha',
       'soundOff',
       'enableHideWindow',
       'fullResourceRecheck',
       'shutdownOnComplete',
     ]);
-    fireEvent.click(screen.getByRole('checkbox', { name: /复习模式（刷习惯分）/ }));
+    fireEvent.click(screen.getByRole('radio', { name: '复习刷分' }));
     expect(screen.getByRole('button', { name: '开始复习刷分' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('checkbox', { name: /做题模式（仅作业\/考试）/ }));
+    fireEvent.click(screen.getByRole('radio', { name: '仅做题' }));
     expect(screen.getByRole('button', { name: '开始做题检测' })).toBeTruthy();
-    expect(screen.getByRole('checkbox', { name: /复习模式（刷习惯分）/ }).checked).toBe(false);
-    fireEvent.click(screen.getByRole('checkbox', { name: /做题模式（仅作业\/考试）/ }));
+    expect(screen.getByRole('radio', { name: '复习刷分' }).getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(screen.getByRole('radio', { name: '标准学习' }));
     expect(screen.getByRole('button', { name: '开始刷课' })).toBeTruthy();
 
-    // 4. Navigates to 系统设置, verifies unified 智能答题引擎 before 课程作答策略, moved AI mastery controls, notification, Cookie & history log cards, and toggles dark theme from rail
+    // 4. Navigates to 系统设置, verifies categorized settings tabs & controls, and toggles dark theme from rail
     fireEvent.click(screen.getByText('系统设置'));
     expect(screen.getByText('AI 答题、浏览器、推送通知与凭证日志')).toBeTruthy();
-    const settingsHeadings = screen.getAllByRole('heading', { level: 2 }).map((el) => el.textContent);
-    expect(settingsHeadings).toEqual([
+    const settingsTabs = screen.getAllByRole('tab').map((el) => el.textContent);
+    expect(settingsTabs).toEqual(['答题与 AI', '浏览器与窗口', '通知与账号', '日志与系统']);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((el) => el.textContent)).toEqual([
       '智能答题引擎',
       '课程作答策略',
-      '桌面窗口',
-      '浏览器与网络',
-      '消息推送通知',
-      '智慧树登录 Cookie 管理',
-      '历史运行日志',
-      '运行环境与版本',
     ]);
     expect(screen.getByText('AI 智慧课自动刷掌握度')).toBeTruthy();
     expect(screen.getByLabelText('掌握度目标（%）')).toBeTruthy();
     expect(screen.getByText('已作答保存的题目仍重新作答')).toBeTruthy();
-    expect(screen.getByText('消息推送通知')).toBeTruthy();
-    expect(screen.getByLabelText('通知服务').value).toBe('Windows');
-    expect(screen.queryByLabelText('通知 URL')).toBeNull();
-    fireEvent.change(screen.getByLabelText('通知服务'), { target: { value: 'Telegram' } });
-    expect(screen.getByLabelText('通知 URL')).toBeTruthy();
-    expect(screen.getByLabelText('Chat ID')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('通知服务'), { target: { value: 'Windows' } });
-    expect(screen.queryByLabelText('通知 URL')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '发送测试推送' }));
-    await waitFor(() => {
-      expect(screen.getByText(/Windows 系统通知发送成功/)).toBeTruthy();
-    });
-    expect(screen.getByText('智能答题引擎')).toBeTruthy();
     expect(screen.getByLabelText('模型服务商')).toBeTruthy();
     expect(screen.getByLabelText('接口协议')).toBeTruthy();
     expect(screen.getByLabelText('API Base URL')).toBeTruthy();
@@ -115,10 +96,37 @@ describe('App UI flows', () => {
     await waitFor(() => {
       expect(screen.getByText(/连接成功/)).toBeTruthy();
     });
-    expect(screen.getByText('智慧树登录 Cookie 管理')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('tab', { name: '浏览器与窗口' }));
+    expect(screen.getAllByRole('heading', { level: 2 }).map((el) => el.textContent)).toEqual([
+      '浏览器与网络',
+      '桌面窗口',
+    ]);
+
+    fireEvent.click(screen.getByRole('tab', { name: '通知与账号' }));
+    expect(screen.getAllByRole('heading', { level: 2 }).map((el) => el.textContent)).toEqual([
+      '消息推送通知',
+      '智慧树登录 Cookie 管理',
+    ]);
+    expect(screen.getByLabelText('通知服务').value).toBe('Windows');
+    expect(screen.queryByLabelText('通知 URL')).toBeNull();
+    fireEvent.change(screen.getByLabelText('通知服务'), { target: { value: 'Telegram' } });
+    expect(screen.getByLabelText('通知 URL')).toBeTruthy();
+    expect(screen.getByLabelText('Chat ID')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('通知服务'), { target: { value: 'Windows' } });
+    expect(screen.queryByLabelText('通知 URL')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '发送测试推送' }));
+    await waitFor(() => {
+      expect(screen.getByText(/Windows 系统通知发送成功/)).toBeTruthy();
+    });
     expect(screen.getByRole('button', { name: '从 JSON 文件导入 Cookie' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '清除本地 Cookie' })).toBeTruthy();
-    expect(screen.getByText('历史运行日志')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('tab', { name: '日志与系统' }));
+    expect(screen.getAllByRole('heading', { level: 2 }).map((el) => el.textContent)).toEqual([
+      '运行环境与版本',
+      '历史运行日志',
+    ]);
     expect(screen.getByText('暂无历史日志文件')).toBeTruthy();
     expect(screen.queryByText('环境与诊断')).toBeNull();
     expect(screen.queryByText('依赖下载镜像源')).toBeNull();

@@ -103,7 +103,6 @@ describe('ShutdownBanner & ProgressView shutdown states', () => {
     );
 
     expect(screen.getByText(/已开启完成后自动关机/)).toBeTruthy();
-    expect(screen.getByText('已开启')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '取消关机' }));
     expect(onCancelShutdown).toHaveBeenCalledTimes(1);
   });
@@ -242,8 +241,9 @@ describe('SettingsView close behavior & shutdown on complete integration', () =>
       expect(saveConfigSpy.mock.calls.at(-1)[0].shutdownOnComplete).toBe(true);
     });
 
-    // Open 系统设置 and verify 桌面窗口 close-behavior selector
+    // Open 系统设置 -> 浏览器与窗口 and verify 桌面窗口 close-behavior selector
     fireEvent.click(screen.getByRole('button', { name: '系统设置' }));
+    fireEvent.click(screen.getByRole('tab', { name: '浏览器与窗口' }));
     expect(screen.getByText('桌面窗口')).toBeTruthy();
 
     // Change close behavior

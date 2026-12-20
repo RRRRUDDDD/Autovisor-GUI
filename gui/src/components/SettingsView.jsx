@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useState } from 'react';
-import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
+import { AlertCircle, Bell, Bot, Cpu, Globe, Loader2, RefreshCw } from 'lucide-react';
 import Button from './ui/Button';
 import AnswerEnhancementCard from './settings/AnswerEnhancementCard';
 import LlmSettingsCard from './settings/LlmSettingsCard';
@@ -14,6 +14,28 @@ import {
   isValidLlmApiBase,
   isValidProxyUrl,
 } from '../lib/configModel';
+
+const SETTINGS_TABS = [
+  { id: 'ai', label: '答题与 AI', icon: Bot },
+  { id: 'browser', label: '浏览器与窗口', icon: Globe },
+  { id: 'account', label: '通知与账号', icon: Bell },
+  { id: 'system', label: '日志与系统', icon: Cpu },
+];
+
+const AI_NUMBER_FIELDS = new Set([
+  'llmStreamTimeout',
+  'llmStreamIdleTimeout',
+  'homeworkThreshold',
+  'homeworkMaxRedo',
+  'masteryTarget',
+]);
+
+const SYSTEM_NUMBER_FIELDS = new Set([
+  'logMaxSizeMb',
+  'logRetentionDays',
+  'logMaxFiles',
+  'logCompressAfterDays',
+]);
 
 const SettingsView = ({
   config,
@@ -50,6 +72,7 @@ const SettingsView = ({
   updateInfo = null,
   updateError = '',
 }) => {
+  const [section, setSection] = useState('ai');
   const [invalidNumberFields, setInvalidNumberFields] = useState({});
 
   const handleNumberValidity = useCallback((field, valid) => {
@@ -67,8 +90,16 @@ const SettingsView = ({
   const proxyValid = isValidProxyUrl(config.proxy);
   const llm = config.llm || defaultLlmConfig();
   const llmBaseValid = isValidLlmApiBase(llm.apiBase);
-  const hasInvalidNumbers = Object.keys(invalidNumberFields).length > 0;
+  const invalidKeys = Object.keys(invalidNumberFields);
+  const hasInvalidNumbers = invalidKeys.length > 0;
   const hasInvalidFields = !proxyValid || !llmBaseValid || hasInvalidNumbers;
+
+  const tabErrors = {
+    ai: !llmBaseValid || invalidKeys.some((k) => AI_NUMBER_FIELDS.has(k)),
+    browser: !proxyValid,
+    account: false,
+    system: invalidKeys.some((k) => SYSTEM_NUMBER_FIELDS.has(k)),
+  };
 
   useEffect(() => {
     onValidityChange?.(!hasInvalidNumbers);
@@ -97,6 +128,41 @@ const SettingsView = ({
 
   return (
     <div className="space-y-5 pb-6 animate-stagger-up">
+      <div
+        role="tablist"
+        aria-label="设置分类"
+        className="flex flex-wrap items-center gap-1.5 rounded-[20px] bg-surface-container-low p-1.5"
+      >
+        {SETTINGS_TABS.map((tab) => {
+          const Icon = tab.icon;
+          const active = section === tab.id;
+          const hasErr = tabErrors[tab.id];
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setSection(tab.id)}
+              className={`relative inline-flex flex-1 items-center justify-center gap-1.5 rounded-2xl px-3.5 py-2 text-xs font-medium whitespace-nowrap transition-colors duration-150 ease-m3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:flex-none sm:text-[13px] ${
+                active
+                  ? 'bg-secondary-container text-on-secondary-container'
+                  : 'text-on-surface-variant hover:bg-on-surface/[0.06] hover:text-on-surface'
+              }`}
+            >
+              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{tab.label}</span>
+              {hasErr && (
+                <span
+                  aria-label="存在无效配置"
+                  className="h-2 w-2 rounded-full bg-error"
+                />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
       {(saveStatus?.type === 'error' || hasInvalidFields) && (
         <div
           role="alert"
@@ -129,90 +195,110 @@ const SettingsView = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <LlmSettingsCard
-          llm={llm}
-          proxy={config.proxy}
-          proxyValid={proxyValid}
-          llmBaseValid={llmBaseValid}
-          taskRunning={taskRunning}
-          updateLlmField={updateLlmField}
-          onNumberValidity={handleNumberValidity}
-          onTestLlmConnection={onTestLlmConnection}
-          onFetchLlmModels={onFetchLlmModels}
-          onTestQuestionBank={onTestQuestionBank}
-          onExportQuestionCache={onExportQuestionCache}
-          onImportQuestionCache={onImportQuestionCache}
-          onClearQuestionCache={onClearQuestionCache}
-        />
+      {section === 'ai' && (
+        <div role="tabpanel" aria-label="答题与 AI" className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <LlmSettingsCard
+            llm={llm}
+            proxy={config.proxy}
+            proxyValid={proxyValid}
+            llmBaseValid={llmBaseValid}
+            taskRunning={taskRunning}
+            updateLlmField={updateLlmField}
+            onNumberValidity={handleNumberValidity}
+            onTestLlmConnection={onTestLlmConnection}
+            onFetchLlmModels={onFetchLlmModels}
+            onTestQuestionBank={onTestQuestionBank}
+            onExportQuestionCache={onExportQuestionCache}
+            onImportQuestionCache={onImportQuestionCache}
+            onClearQuestionCache={onClearQuestionCache}
+          />
 
-        <AnswerEnhancementCard
-          config={config}
-          updateField={updateField}
-          onNumberValidity={handleNumberValidity}
-        />
+          <AnswerEnhancementCard
+            config={config}
+            llm={llm}
+            updateField={updateField}
+            updateLlmField={updateLlmField}
+            onNumberValidity={handleNumberValidity}
+          />
+        </div>
+      )}
 
-        <WindowBehaviorCard
-          closeBehavior={closeBehavior}
-          onChangeCloseBehavior={onChangeCloseBehavior}
-          config={config}
-          onUpdateConfig={updateField}
-          isWindows={isWindows}
-        />
+      {section === 'browser' && (
+        <div
+          role="tabpanel"
+          aria-label="浏览器与窗口"
+          className="grid grid-cols-1 gap-5 lg:grid-cols-2 lg:items-start"
+        >
+          <BrowserNetworkCard
+            config={config}
+            detectedBrowsers={detectedBrowsers}
+            proxyValid={proxyValid}
+            taskRunning={taskRunning}
+            updateField={updateField}
+            onSelectBrowser={onSelectBrowser}
+            onRedetectBrowsers={onRedetectBrowsers}
+            onPickBrowserExe={onPickBrowserExe}
+            onCheckBrowser={onCheckBrowser}
+          />
 
-        <BrowserNetworkCard
-          config={config}
-          detectedBrowsers={detectedBrowsers}
-          proxyValid={proxyValid}
-          taskRunning={taskRunning}
-          updateField={updateField}
-          onSelectBrowser={onSelectBrowser}
-          onRedetectBrowsers={onRedetectBrowsers}
-          onPickBrowserExe={onPickBrowserExe}
-          onCheckBrowser={onCheckBrowser}
-        />
+          <WindowBehaviorCard
+            closeBehavior={closeBehavior}
+            onChangeCloseBehavior={onChangeCloseBehavior}
+            config={config}
+            onUpdateConfig={updateField}
+            isWindows={isWindows}
+          />
+        </div>
+      )}
 
-        <NotificationCard
-          config={config}
-          isWindows={isWindows}
-          proxyValid={proxyValid}
-          updateField={updateField}
-          onTestNotification={onTestNotification}
-        />
+      {section === 'account' && (
+        <div role="tabpanel" aria-label="通知与账号" className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <NotificationCard
+            config={config}
+            isWindows={isWindows}
+            proxyValid={proxyValid}
+            updateField={updateField}
+            onTestNotification={onTestNotification}
+          />
 
-        <CookieCredentialCard
-          config={config}
-          runtime={runtime}
-          taskRunning={taskRunning}
-          updateField={updateField}
-          onImportCookies={onImportCookies}
-          onClearCookies={onClearCookies}
-        />
+          <CookieCredentialCard
+            config={config}
+            runtime={runtime}
+            taskRunning={taskRunning}
+            updateField={updateField}
+            onImportCookies={onImportCookies}
+            onClearCookies={onClearCookies}
+          />
+        </div>
+      )}
 
-        <LogHistoryCard
-          config={config}
-          logsDir={runtime?.logsDir}
-          updateField={updateField}
-          onNumberValidity={handleNumberValidity}
-          onToggleDebugLog={onToggleDebugLog}
-          onListLogFiles={onListLogFiles}
-          onReadLogFile={onReadLogFile}
-          onOpenPath={onOpenPath}
-        />
+      {section === 'system' && (
+        <div role="tabpanel" aria-label="日志与系统" className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <RuntimeEnvCard
+            runtime={runtime}
+            taskRunning={taskRunning}
+            restartingBackend={restartingBackend}
+            checkingUpdate={checkingUpdate}
+            updateInfo={updateInfo}
+            updateError={updateError}
+            onCheckUpdate={onCheckUpdate}
+            onRestartBackend={onRestartBackend}
+            onOpenPath={onOpenPath}
+            onOpenUrl={onOpenUrl}
+          />
 
-        <RuntimeEnvCard
-          runtime={runtime}
-          taskRunning={taskRunning}
-          restartingBackend={restartingBackend}
-          checkingUpdate={checkingUpdate}
-          updateInfo={updateInfo}
-          updateError={updateError}
-          onCheckUpdate={onCheckUpdate}
-          onRestartBackend={onRestartBackend}
-          onOpenPath={onOpenPath}
-          onOpenUrl={onOpenUrl}
-        />
-      </div>
+          <LogHistoryCard
+            config={config}
+            logsDir={runtime?.logsDir}
+            updateField={updateField}
+            onNumberValidity={handleNumberValidity}
+            onToggleDebugLog={onToggleDebugLog}
+            onListLogFiles={onListLogFiles}
+            onReadLogFile={onReadLogFile}
+            onOpenPath={onOpenPath}
+          />
+        </div>
+      )}
     </div>
   );
 };

@@ -218,6 +218,7 @@ describe('App auto-save configuration', () => {
     fireEvent.click(screen.getByRole('button', { name: '系统设置' }));
     expect(screen.queryByRole('button', { name: /保存配置|立即保存设置/ })).toBeNull();
 
+    fireEvent.click(screen.getByRole('tab', { name: '浏览器与窗口' }));
     const proxyInput = screen.getByLabelText('代理服务器（可选）');
     fireEvent.change(proxyInput, { target: { value: 'invalid-proxy' } });
 

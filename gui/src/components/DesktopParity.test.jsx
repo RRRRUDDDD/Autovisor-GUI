@@ -150,13 +150,19 @@ describe('Desktop Parity features (Phases 1-6)', () => {
       />
     );
 
-    expect(screen.getByText(/使用 Playwright 内置 Chromium 时将忽略下方手动可执行路径/)).toBeTruthy();
-    expect(screen.getByText(/Windows 系统通知仅 Windows 可用/)).toBeTruthy();
-    expect(screen.getByText(/已保存账号 138\*\*\*\*8000/)).toBeTruthy();
-
+    fireEvent.click(screen.getByRole('tab', { name: '浏览器与窗口' }));
+    expect(screen.getByText(/无需本机安装 Edge \/ Chrome，忽略手动路径配置/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '检测浏览器与登录状态' }));
     expect(onCheckBrowser).toHaveBeenCalledTimes(1);
 
+    fireEvent.click(screen.getByRole('tab', { name: '通知与账号' }));
+    expect(screen.getByText(/Windows 系统通知仅 Windows 可用/)).toBeTruthy();
+    expect(screen.getByText(/已保存账号 138\*\*\*\*8000/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '清除已保存账密' }));
+    expect(cfg.username).toBe('');
+    expect(cfg.password).toBe('');
+
+    fireEvent.click(screen.getByRole('tab', { name: '日志与系统' }));
     fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
     expect(onCheckUpdate).toHaveBeenCalledTimes(1);
 
@@ -167,10 +173,6 @@ describe('Desktop Parity features (Phases 1-6)', () => {
     expect(onOpenPath).toHaveBeenCalledWith(
       '/Users/demo/Library/Application Support/com.autovisor.gui/userdata'
     );
-
-    fireEvent.click(screen.getByRole('button', { name: '清除已保存账密' }));
-    expect(cfg.username).toBe('');
-    expect(cfg.password).toBe('');
   });
 
   it('exposes phase 9 answer enhancements, question bank test, and cache export/import in SettingsView', async () => {
@@ -205,15 +207,6 @@ describe('Desktop Parity features (Phases 1-6)', () => {
 
     expect(screen.getByLabelText('作业达标得分率（%）').value).toBe('100');
     expect(screen.getByLabelText('作业错题重做轮数').value).toBe('3');
-    expect(screen.getByLabelText('日志上限（MB）').value).toBe('10');
-    const retentionInput = screen.getByLabelText('保留天数（0 表示关闭）');
-    const compressInput = screen.getByLabelText('压缩归档天数（0 表示关闭）');
-    expect(retentionInput.getAttribute('min')).toBe('0');
-    expect(compressInput.getAttribute('min')).toBe('0');
-    fireEvent.change(retentionInput, { target: { value: '0' } });
-    expect(cfg.logRetentionDays).toBe(0);
-    fireEvent.change(compressInput, { target: { value: '0' } });
-    expect(cfg.logCompressAfterDays).toBe(0);
     expect(screen.getByLabelText('流式总超时（秒）').value).toBe('120');
     expect(screen.getByLabelText('第三方题库 Token（可选）').value).toBe('bank-token');
 
@@ -231,7 +224,7 @@ describe('Desktop Parity features (Phases 1-6)', () => {
 
     expect(screen.getByText('智能答题引擎')).toBeTruthy();
     expect(screen.getByText('课程作答策略')).toBeTruthy();
-    expect(screen.getByText('题库需配合大模型')).toBeTruthy();
+    expect(screen.getByText(/需配合大模型/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '切换为题库优先直出' }));
     expect(cfg.llm.questionBankMode).toBe('direct_first');
 
@@ -275,6 +268,18 @@ describe('Desktop Parity features (Phases 1-6)', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认清理缓存' }));
     await waitFor(() => expect(onClearQuestionCache).toHaveBeenCalledTimes(2));
     expect(await screen.findByText('题库缓存已为空，无需清理')).toBeTruthy();
+
+    // Switch to 日志与系统 tab and verify log rotation inputs
+    fireEvent.click(screen.getByRole('tab', { name: '日志与系统' }));
+    expect(screen.getByLabelText('日志上限（MB）').value).toBe('10');
+    const retentionInput = screen.getByLabelText('保留天数（0 表示关闭）');
+    const compressInput = screen.getByLabelText('压缩归档天数（0 表示关闭）');
+    expect(retentionInput.getAttribute('min')).toBe('0');
+    expect(compressInput.getAttribute('min')).toBe('0');
+    fireEvent.change(retentionInput, { target: { value: '0' } });
+    expect(cfg.logRetentionDays).toBe(0);
+    fireEvent.change(compressInput, { target: { value: '0' } });
+    expect(cfg.logCompressAfterDays).toBe(0);
   });
 
   it('disables both import and clear cache buttons while taskRunning is true', () => {
@@ -328,6 +333,7 @@ describe('Desktop Parity features (Phases 1-6)', () => {
       />
     );
 
+    fireEvent.click(screen.getByRole('tab', { name: '浏览器与窗口' }));
     fireEvent.change(screen.getByLabelText('浏览器内核 / 驱动（driver）'), {
       target: { value: 'Chrome' },
     });

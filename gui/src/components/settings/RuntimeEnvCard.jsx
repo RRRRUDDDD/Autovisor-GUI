@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Cpu, Download, ExternalLink, FileCode2, FolderOpen, Loader2, RefreshCw } from 'lucide-react';
+import { Cpu, Download, FileCode2, FolderOpen, Loader2, RefreshCw } from 'lucide-react';
 import Button from '../ui/Button';
 import { APP_VERSION } from '../../lib/appVersion';
 
@@ -135,25 +135,14 @@ export default function RuntimeEnvCard({
                       {showUpdateNotes ? '收起更新日志' : '查看更新日志'}
                     </Button>
                   )}
-                  {updateInfo.downloadUrl && onOpenUrl && (
+                  {(updateInfo.downloadUrl || updateInfo.releaseUrl) && onOpenUrl && (
                     <Button
                       type="button"
                       size="sm"
-                      onClick={() => onOpenUrl(updateInfo.downloadUrl)}
+                      onClick={() => onOpenUrl(updateInfo.downloadUrl || updateInfo.releaseUrl)}
                     >
                       <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                      直接下载
-                    </Button>
-                  )}
-                  {updateInfo.releaseUrl && onOpenUrl && (
-                    <Button
-                      type="button"
-                      variant="tonal"
-                      size="sm"
-                      onClick={() => onOpenUrl(updateInfo.releaseUrl)}
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                      打开下载页
+                      前往下载
                     </Button>
                   )}
                 </div>

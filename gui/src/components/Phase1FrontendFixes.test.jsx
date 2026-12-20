@@ -92,6 +92,7 @@ describe('Phase 1 (T1.8) frontend fixes', () => {
       />
     );
 
+    fireEvent.click(screen.getByRole('tab', { name: '日志与系统' }));
     const log1Btn = await screen.findByText('Log1.txt');
     const log2Btn = screen.getByText('Log2.txt');
 

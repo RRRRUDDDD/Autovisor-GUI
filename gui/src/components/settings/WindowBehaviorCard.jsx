@@ -37,7 +37,7 @@ export default function WindowBehaviorCard({
   };
 
   return (
-    <section className="flex flex-col rounded-[24px] bg-surface-container-low p-6 lg:col-span-2">
+    <section className="flex flex-col rounded-[24px] bg-surface-container-low p-6">
       <div className="mb-5 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-primary-container text-on-primary-container">

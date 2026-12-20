@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { ScrollText, FolderOpen, Copy, Search, ArrowDownToLine } from 'lucide-react';
+import { ScrollText, FolderOpen, Copy, Search, ArrowDownToLine, Pause } from 'lucide-react';
 import Button from './ui/Button';
 import { LOG_LIMIT, filterLogs, formatLogsForCopy, logLevel, logTime } from '../lib/logPresentation';
 
@@ -87,14 +87,20 @@ const ExecutionLog = memo(function ExecutionLog({
       className="min-w-0 overflow-hidden rounded-[24px] bg-surface-container-low"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-5 pb-3">
-        <h2 className="flex items-center gap-2 text-base font-semibold text-on-surface">
-          <ScrollText className="h-4.5 w-4.5 text-primary" aria-hidden="true" />
-          执行日志
-        </h2>
-        <div className="flex items-center gap-2">
-          <span className="rounded-full bg-surface-container-high px-2.5 py-0.5 text-xs text-on-surface-variant tnum">
-            保留最近 {LOG_LIMIT} 条
+        <div className="flex items-center gap-2.5">
+          <h2 className="flex items-center gap-2 text-base font-semibold text-on-surface">
+            <ScrollText className="h-4.5 w-4.5 text-primary" aria-hidden="true" />
+            执行日志
+          </h2>
+          <span
+            role="status"
+            title={`界面最多保留最近 ${LOG_LIMIT} 条日志`}
+            className="rounded-full bg-surface-container-high px-2.5 py-0.5 text-xs text-on-surface-variant tnum"
+          >
+            匹配 {filtered.length} / {logs.length} 条
           </span>
+        </div>
+        <div className="flex items-center gap-2">
           {logFilePath && onOpenLogFile && (
             <Button variant="tonal" size="sm" onClick={() => onOpenLogFile(logFilePath)}>
               <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
@@ -105,22 +111,19 @@ const ExecutionLog = memo(function ExecutionLog({
       </div>
 
       <div className="space-y-3 px-5 pb-5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <label className="flex items-center gap-2 text-xs text-on-surface-variant">
-            级别
-            <select
-              aria-label="日志级别"
-              value={level}
-              onChange={(event) => setLevel(event.target.value)}
-              className="h-9 rounded-xl border border-outline/60 bg-surface-container-lowest px-3 py-1 text-xs leading-normal text-on-surface focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25"
-            >
-              <option value="all">全部</option>
-              <option value="info">常规（隐藏调试）</option>
-              <option value="warnings">错误与警告</option>
-              <option value="errors">仅错误</option>
-            </select>
-          </label>
-          <div className="relative min-w-0 flex-1 basis-44">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="日志级别"
+            value={level}
+            onChange={(event) => setLevel(event.target.value)}
+            className="h-9 rounded-xl border border-outline/60 bg-surface-container-lowest px-3 py-1 text-xs leading-normal text-on-surface focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25"
+          >
+            <option value="all">全部级别</option>
+            <option value="info">常规（隐藏调试）</option>
+            <option value="warnings">错误与警告</option>
+            <option value="errors">仅错误</option>
+          </select>
+          <div className="relative min-w-0 flex-1 basis-40">
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-on-surface-variant"
               aria-hidden="true"
@@ -134,58 +137,50 @@ const ExecutionLog = memo(function ExecutionLog({
               className="h-9 w-full rounded-full bg-surface-container-highest pl-8 pr-3.5 text-xs text-on-surface placeholder:text-on-surface-variant/80 focus:outline-none focus:ring-2 focus:ring-primary"
             />
           </div>
-          <Button variant="tonal" size="sm" onClick={copy} disabled={!filtered.length || copying}>
-            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-            {copying ? '复制中' : '复制当前结果'}
-          </Button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-on-surface-variant">
-          <span role="status" className="tnum">
-            匹配 {filtered.length} / {logs.length} 条
-          </span>
-          <label className="flex cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
-              checked={following}
-              className="h-4 w-4 rounded accent-primary"
-              onChange={(event) => {
-                manuallyPaused.current = !event.target.checked;
-                setFollowing(event.target.checked);
-              }}
-            />
-            自动跟随
-          </label>
           {onToggleDebug && (
-            <label className="flex cursor-pointer items-center gap-2">
+            <label className="flex h-9 cursor-pointer items-center gap-1.5 rounded-full bg-surface-container px-3 text-xs text-on-surface-variant hover:text-on-surface">
               <input
                 type="checkbox"
                 checked={Boolean(debugEnabled)}
-                className="h-4 w-4 rounded accent-primary"
+                className="h-3.5 w-3.5 rounded accent-primary"
                 onChange={(event) => onToggleDebug(event.target.checked)}
               />
               调试日志
             </label>
           )}
           <Button
-            variant="ghost"
+            variant={following ? 'ghost' : 'primary-tonal'}
             size="sm"
+            aria-pressed={following}
             onClick={() => {
-              manuallyPaused.current = false;
-              setFollowing(true);
-              if (containerRef.current) {
-                containerRef.current.scrollTop = containerRef.current.scrollHeight;
+              if (following) {
+                manuallyPaused.current = true;
+                setFollowing(false);
+              } else {
+                manuallyPaused.current = false;
+                setFollowing(true);
+                if (containerRef.current) {
+                  containerRef.current.scrollTop = containerRef.current.scrollHeight;
+                }
               }
             }}
           >
-            <ArrowDownToLine className="h-3.5 w-3.5" />
-            回到最新
+            {following ? (
+              <>
+                <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                自动跟随中
+              </>
+            ) : (
+              <>
+                <ArrowDownToLine className="h-3.5 w-3.5" aria-hidden="true" />
+                回到最新
+              </>
+            )}
           </Button>
-          {!following && (
-            <span className="rounded-full bg-warning-container px-2.5 py-0.5 text-[11px] font-medium text-on-warning-container">
-              跟随已暂停
-            </span>
-          )}
+          <Button variant="tonal" size="sm" onClick={copy} disabled={!filtered.length || copying}>
+            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+            {copying ? '复制中' : '复制当前结果'}
+          </Button>
         </div>
 
         {truncated && (

@@ -103,68 +103,77 @@ export default function LogHistoryCard({
         </div>
       </div>
 
-      <div className="mb-4 rounded-2xl bg-surface-container px-4 py-2">
-        <Switch
-          id="enableDebugLog"
-          checked={Boolean(config.enableDebugLog)}
-          onChange={(enableDebugLog) => {
-            if (onToggleDebugLog) {
-              onToggleDebugLog(enableDebugLog);
-            } else {
-              updateField({ enableDebugLog });
-            }
-          }}
-          label="实时输出 DEBUG 调试日志"
-          description="开启后运行监控页将实时显示底层 [DEBUG] 调试信息（支持任务运行中动态切换，默认关闭）"
-        />
-      </div>
+      <details className="m3-disclosure mb-4">
+        <summary>
+          <span>调试输出与日志轮转策略</span>
+          <span className="ml-auto text-[11px] font-normal text-on-surface-variant tnum">
+            {config.enableDebugLog ? 'DEBUG 开 · ' : ''}
+            上限 {config.logMaxSizeMb ?? 10} MB · 保留 {config.logRetentionDays ?? 14} 天
+          </span>
+        </summary>
+        <div className="space-y-3 px-4 pb-4 pt-1">
+          <Switch
+            id="enableDebugLog"
+            checked={Boolean(config.enableDebugLog)}
+            onChange={(enableDebugLog) => {
+              if (onToggleDebugLog) {
+                onToggleDebugLog(enableDebugLog);
+              } else {
+                updateField({ enableDebugLog });
+              }
+            }}
+            label="实时输出 DEBUG 调试日志"
+            description="开启后运行监控页将显示底层 [DEBUG] 调试信息（也可在监控日志栏随时切换）"
+          />
 
-      <div className="mb-4 grid grid-cols-2 gap-3 rounded-2xl bg-surface-container/60 p-4 lg:grid-cols-4">
-        <div className="space-y-1.5">
-          <Label htmlFor="logMaxSizeMb">日志上限（MB）</Label>
-          <NumberInput
-            id="logMaxSizeMb"
-            min={1}
-            integer
-            value={config.logMaxSizeMb ?? 10}
-            onValueChange={(logMaxSizeMb) => updateField({ logMaxSizeMb })}
-            onValidityChange={(valid) => onNumberValidity('logMaxSizeMb', valid)}
-          />
+          <div className="grid grid-cols-2 gap-3 border-t border-outline-variant/50 pt-3 lg:grid-cols-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="logMaxSizeMb">日志上限（MB）</Label>
+              <NumberInput
+                id="logMaxSizeMb"
+                min={1}
+                integer
+                value={config.logMaxSizeMb ?? 10}
+                onValueChange={(logMaxSizeMb) => updateField({ logMaxSizeMb })}
+                onValidityChange={(valid) => onNumberValidity('logMaxSizeMb', valid)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="logRetentionDays">保留天数（0 表示关闭）</Label>
+              <NumberInput
+                id="logRetentionDays"
+                min={0}
+                integer
+                value={config.logRetentionDays ?? 14}
+                onValueChange={(logRetentionDays) => updateField({ logRetentionDays })}
+                onValidityChange={(valid) => onNumberValidity('logRetentionDays', valid)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="logMaxFiles">文件数上限</Label>
+              <NumberInput
+                id="logMaxFiles"
+                min={1}
+                integer
+                value={config.logMaxFiles ?? 200}
+                onValueChange={(logMaxFiles) => updateField({ logMaxFiles })}
+                onValidityChange={(valid) => onNumberValidity('logMaxFiles', valid)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="logCompressAfterDays">压缩归档天数（0 表示关闭）</Label>
+              <NumberInput
+                id="logCompressAfterDays"
+                min={0}
+                integer
+                value={config.logCompressAfterDays ?? 3}
+                onValueChange={(logCompressAfterDays) => updateField({ logCompressAfterDays })}
+                onValidityChange={(valid) => onNumberValidity('logCompressAfterDays', valid)}
+              />
+            </div>
+          </div>
         </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="logRetentionDays">保留天数（0 表示关闭）</Label>
-          <NumberInput
-            id="logRetentionDays"
-            min={0}
-            integer
-            value={config.logRetentionDays ?? 14}
-            onValueChange={(logRetentionDays) => updateField({ logRetentionDays })}
-            onValidityChange={(valid) => onNumberValidity('logRetentionDays', valid)}
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="logMaxFiles">文件数上限</Label>
-          <NumberInput
-            id="logMaxFiles"
-            min={1}
-            integer
-            value={config.logMaxFiles ?? 200}
-            onValueChange={(logMaxFiles) => updateField({ logMaxFiles })}
-            onValidityChange={(valid) => onNumberValidity('logMaxFiles', valid)}
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="logCompressAfterDays">压缩归档天数（0 表示关闭）</Label>
-          <NumberInput
-            id="logCompressAfterDays"
-            min={0}
-            integer
-            value={config.logCompressAfterDays ?? 3}
-            onValueChange={(logCompressAfterDays) => updateField({ logCompressAfterDays })}
-            onValidityChange={(valid) => onNumberValidity('logCompressAfterDays', valid)}
-          />
-        </div>
-      </div>
+      </details>
 
       {logFiles.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl bg-surface-container py-12 text-center">

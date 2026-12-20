@@ -73,6 +73,21 @@ export default function CourseQueuePanel({
     }));
   };
 
+  const allVisibleSelected = useMemo(
+    () => filteredCourses.length > 0 && filteredCourses.every((c) => c.enabled),
+    [filteredCourses]
+  );
+
+  const toggleSelectAllVisible = useCallback(() => {
+    const visibleIds = new Set(filteredCourses.map((c) => c.id));
+    onChangeConfig((prev) => ({
+      ...prev,
+      courses: prev.courses.map((c) =>
+        visibleIds.has(c.id) ? { ...c, enabled: !allVisibleSelected } : c
+      ),
+    }));
+  }, [filteredCourses, allVisibleSelected, onChangeConfig]);
+
   const selectAllVisible = useCallback(() => {
     const visibleIds = new Set(filteredCourses.map((c) => c.id));
     onChangeConfig((prev) => ({
@@ -80,13 +95,6 @@ export default function CourseQueuePanel({
       courses: prev.courses.map((c) => (visibleIds.has(c.id) ? { ...c, enabled: true } : c)),
     }));
   }, [filteredCourses, onChangeConfig]);
-
-  const clearSelection = () => {
-    onChangeConfig((prev) => ({
-      ...prev,
-      courses: prev.courses.map((c) => ({ ...c, enabled: false })),
-    }));
-  };
 
   useEffect(() => {
     if (!filteredCourses.length) return undefined;
@@ -155,54 +163,48 @@ export default function CourseQueuePanel({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="relative">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-on-surface-variant"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索课程或教师"
-              aria-label="搜索课程"
-              className="h-8 w-36 rounded-full bg-surface-container-highest pl-8 pr-3 text-xs text-on-surface placeholder:text-on-surface-variant/80 focus:outline-none focus:ring-2 focus:ring-primary sm:w-44"
-            />
+        {courses.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-on-surface-variant"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索课程或教师"
+                aria-label="搜索课程"
+                className="h-8 w-36 rounded-full bg-surface-container-highest pl-8 pr-3 text-xs text-on-surface placeholder:text-on-surface-variant/80 focus:outline-none focus:ring-2 focus:ring-primary sm:w-44"
+              />
+            </div>
+
+            <Button
+              variant="tonal"
+              size="sm"
+              onClick={onRefreshCourses}
+              disabled={refreshingCourses || taskRunning}
+              title="从智慧树重新自动拉取当前账号的全部课程"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${refreshingCourses ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              {refreshingCourses ? '识别中...' : '刷新课程'}
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={toggleSelectAllVisible}
+              disabled={!filteredCourses.length}
+              title={allVisibleSelected ? '取消选中当前列表课程' : 'Ctrl+A 全选当前列表'}
+            >
+              {allVisibleSelected ? '取消全选' : '全选'}
+            </Button>
           </div>
-
-          <Button
-            variant="tonal"
-            size="sm"
-            onClick={onRefreshCourses}
-            disabled={refreshingCourses || taskRunning}
-            title="从智慧树重新自动拉取当前账号的全部课程"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${refreshingCourses ? 'animate-spin' : ''}`}
-              aria-hidden="true"
-            />
-            {refreshingCourses ? '识别中...' : '刷新课程'}
-          </Button>
-
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={selectAllVisible}
-            disabled={!filteredCourses.length}
-            title="Ctrl+A 全选当前列表"
-          >
-            全选
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={clearSelection}
-            disabled={!enabledCount}
-          >
-            清空
-          </Button>
-        </div>
+        )}
       </div>
 
       {courseSyncNotice && (
@@ -415,22 +417,26 @@ export default function CourseQueuePanel({
         </ul>
       )}
 
-      <div className="bg-surface-container/75 px-5 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-on-surface-variant">
-          <span>按队列顺序自动学习已勾选课程</span>
-          <button
-            type="button"
-            onClick={() => setShowManualAdd((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium text-primary hover:bg-primary/10"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            {showManualAdd ? '收起手动补充' : '手动补充链接'}
-          </button>
+      {(courses.length > 0 || showManualAdd) && (
+        <div className="bg-surface-container/75 px-5 py-3">
+          {courses.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-on-surface-variant">
+              <span>按队列顺序自动学习已勾选课程</span>
+              <button
+                type="button"
+                onClick={() => setShowManualAdd((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium text-primary hover:bg-primary/10"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {showManualAdd ? '收起手动补充' : '手动补充链接'}
+              </button>
+            </div>
+          )}
+          {showManualAdd && (
+            <ManualCourseAddForm courses={courses} onAppendCourses={appendCourses} />
+          )}
         </div>
-        {showManualAdd && (
-          <ManualCourseAddForm courses={courses} onAppendCourses={appendCourses} />
-        )}
-      </div>
+      )}
     </section>
   );
 }

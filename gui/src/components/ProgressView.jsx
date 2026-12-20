@@ -10,7 +10,6 @@ import {
   StopCircle,
   ShieldAlert,
   BookCheck,
-  FolderOpen,
   RotateCcw,
   Power,
   Settings2,
@@ -20,7 +19,7 @@ import {
 } from 'lucide-react';
 import Button from './ui/Button';
 import ExecutionLog from './ExecutionLog';
-import { ScheduledShutdownBanner, ShutdownStatusText } from './ShutdownBanner';
+import { ScheduledShutdownBanner } from './ShutdownBanner';
 import { diagnoseAttention, diagnoseRunError } from '../lib/errorDiagnosis';
 import { useRunState } from '../lib/runStateStore';
 import { tauriApi } from '../lib/tauriApi';
@@ -313,8 +312,6 @@ const ProgressView = memo(function ProgressView({
   const shutdownFailed = shutdownInfo?.state === 'failed';
   const shutdownArmed =
     running && runState?.shutdownOnComplete === true && !shutdownCancelled;
-  const showShutdownStatus =
-    shutdownArmed || shutdownScheduled || shutdownCancelled || shutdownFailed;
 
   return (
     <div className="space-y-5 pb-6">
@@ -537,33 +534,6 @@ const ProgressView = memo(function ProgressView({
                   前往系统设置
                 </Button>
               )}
-              {errorDiagnosis.actions.includes('courses') && onBack && (
-                <Button size="sm" variant="tonal" onClick={onBack}>
-                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                  返回课程队列
-                </Button>
-              )}
-              {errorDiagnosis.actions.includes('restart') &&
-                terminal &&
-                runState?.mode === 'study' &&
-                onRestart && (
-                  <Button size="sm" variant="tonal" onClick={onRestart}>
-                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                    再次运行
-                  </Button>
-                )}
-              {errorDiagnosis.actions.includes('open_log') &&
-                runState?.logFilePath &&
-                onOpenPath && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => onOpenPath(runState.logFilePath)}
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                    打开完整日志
-                  </Button>
-                )}
             </div>
 
             {errorDiagnosis.rawDetail && (
@@ -779,17 +749,6 @@ const ProgressView = memo(function ProgressView({
                 )}
               </div>
             )}
-
-            {/* 侧栏摘要：有异常时引导查看顶部诊断卡片 */}
-            {errorDiagnosis && (
-              <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl bg-error-container/70 px-3.5 py-2.5 text-xs text-on-error-container">
-                <span className="flex min-w-0 items-center gap-1.5 font-medium">
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{errorDiagnosis.badge}</span>
-                </span>
-                <span className="shrink-0 opacity-80">见顶部排查指引</span>
-              </div>
-            )}
           </section>
 
           {/* 任务运行信息（4 格 M3 Tonal Metric Tiles） */}
@@ -826,48 +785,12 @@ const ProgressView = memo(function ProgressView({
               </div>
             </dl>
 
-            {showShutdownStatus && (
-              <div className="mt-3 flex items-center justify-between rounded-2xl bg-surface-container px-4 py-2.5 text-xs">
-                <span className="text-on-surface-variant">完成后关机</span>
-                <span
-                  className={`font-semibold tnum ${
-                    shutdownFailed
-                      ? 'text-error'
-                      : shutdownCancelled
-                        ? 'text-on-surface-variant'
-                        : 'text-warning'
-                  }`}
-                >
-                  <ShutdownStatusText
-                    shutdownScheduled={shutdownScheduled}
-                    shutdownArmed={shutdownArmed}
-                    shutdownCancelled={shutdownCancelled}
-                    shutdownInfo={shutdownInfo}
-                  />
-                </span>
-              </div>
-            )}
-
             {runState?.exitCode !== null && runState?.exitCode !== undefined && (
               <div className="mt-3 flex items-center justify-between rounded-2xl bg-surface-container px-4 py-2.5 text-xs">
                 <span className="text-on-surface-variant">进程退出码</span>
                 <span className="font-mono font-medium text-on-surface tnum">
                   Exit {runState.exitCode}
                 </span>
-              </div>
-            )}
-
-            {runState?.logFilePath && (
-              <div className="mt-3">
-                <Button
-                  variant="tonal"
-                  size="sm"
-                  className="w-full justify-start"
-                  onClick={() => onOpenPath(runState.logFilePath)}
-                >
-                  <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate font-mono text-xs">{runState.logFilePath}</span>
-                </Button>
               </div>
             )}
           </section>
