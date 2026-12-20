@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-import time
 
 from modules import llm
 from modules.answer_parser import (
@@ -27,11 +26,21 @@ from modules.answer_parser import (
     parse_vision_answer,
 )
 from modules.answer_service import LlmCircuitBreaker, QuestionBankHelper
-from modules.homework import (
+from modules.homework import _settle_captcha
+from modules.homework_dom import (
+    CONFIRM_TEXTS as _CONFIRM_TEXTS,
+    NEXT_TEXTS as _NEXT_TEXTS,
+    SUBMIT_TEXTS as _SUBMIT_TEXTS,
     VISION_PROMPT,
-    _apply_choice,
-    _settle_captcha,
-    _wait_question_images,
+    apply_choice as _apply_choice,
+    confirm_dialog_loop,
+    find_visible_options,
+    find_visible_question,
+    goto_next_by_clicks,
+    save_or_submit_page,
+    wait_for_question_change,
+    wait_question_images as _wait_question_images,
+    wait_visible_question,
 )
 from modules.logger import Logger
 from modules.quiz_dom import TargetClosedError, click_button_by_text
@@ -54,10 +63,7 @@ _OPTION_SELECTORS = (
     "input[type=radio]",
     "input[type=checkbox]",
 )
-_NEXT_TEXTS = ("下一题", "下一页", "下一个", "下一步")
 _SAVE_TEXTS = ("暂存作业", "暂存试卷", "暂存", "保存作业", "保存")
-_SUBMIT_TEXTS = ("提交作业", "提交试卷", "交卷", "提交")
-_CONFIRM_TEXTS = ("确定", "确认", "确认提交", "确定提交", "继续提交", "确认交卷")
 
 _TYPE_TO_INT = {
     "single": int(QuestionType.SINGLE),
@@ -91,9 +97,14 @@ el => {
 
   // 2) Question id & type header
   const box = el.closest(".questionBox") || el;
-  const questionId = activeCardId
-    || String(el.getAttribute("questionid") || el.getAttribute("data-questionid") || el.getAttribute("data-id") || "").trim()
-    || String(box.getAttribute("questionid") || box.getAttribute("data-questionid") || box.getAttribute("data-id") || "").trim();
+  const readQid = (node) =>
+    String(
+      node.getAttribute("questionid")
+      || node.getAttribute("data-questionid")
+      || node.getAttribute("data-id")
+      || ""
+    ).trim();
+  const questionId = activeCardId || readQid(el) || readQid(box);
 
   const titEl = el.querySelector(".questionTit")
     || box.querySelector(".questionTit")
@@ -447,53 +458,20 @@ def parse_hike_ai_reply(
 
 
 async def _visible_question(page):
-    for selector in _QUESTION_SELECTORS:
-        try:
-            handles = await page.query_selector_all(selector)
-        except Exception:
-            continue
-        for handle in handles:
-            try:
-                box = await handle.bounding_box()
-            except Exception:
-                box = None
-            if box and box.get("width", 0) > 20 and box.get("height", 0) > 20:
-                return handle
-    return None
+    return await find_visible_question(page, _QUESTION_SELECTORS)
 
 
 async def _wait_question(page, timeout: float = 30.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            handle = await _visible_question(page)
-        except TargetClosedError:
-            raise
-        except Exception:
-            handle = None
-        if handle is not None:
-            return handle
-        await page.wait_for_timeout(500)
-    return None
+    return await wait_visible_question(
+        page,
+        _visible_question,
+        timeout=timeout,
+        reraise_target_closed=True,
+    )
 
 
 async def _visible_options(handle) -> list:
-    for selector in _OPTION_SELECTORS:
-        try:
-            candidates = await handle.query_selector_all(selector)
-        except Exception:
-            continue
-        visible = []
-        for item in candidates:
-            try:
-                box = await item.bounding_box()
-            except Exception:
-                box = None
-            if box and box.get("width", 0) > 0 and box.get("height", 0) > 0:
-                visible.append(item)
-        if visible:
-            return visible
-    return []
+    return await find_visible_options(handle, _OPTION_SELECTORS)
 
 
 async def _extract_question_info(handle) -> dict:
@@ -502,6 +480,10 @@ async def _extract_question_info(handle) -> dict:
         return info if isinstance(info, dict) else {}
     except Exception:
         return {}
+
+
+async def _question_signature(handle) -> str:
+    return build_question_signature(await _extract_question_info(handle))
 
 
 async def _answer_card_info(page) -> list[dict]:
@@ -519,6 +501,17 @@ async def _fill_inputs(handle, values: list[str]) -> int:
         return 0
 
 
+async def _click_hike_next(page) -> bool:
+    try:
+        if bool(await page.evaluate(JS_CLICK_HIKE_NEXT)):
+            return True
+    except Exception as exc:
+        logger.debug(f"点击校内课下一题按钮异常, 尝试文本匹配回退: {exc}")
+    return await click_button_by_text(
+        page, _NEXT_TEXTS, max_len=12, allow_substring=False
+    )
+
+
 async def _goto_next(
     page,
     current_sig: str | None,
@@ -530,30 +523,16 @@ async def _goto_next(
     返回 (是否已切换, 是否存在可点翻页入口)。
     """
     visited_idxs = visited_card_idxs if visited_card_idxs is not None else set()
-    had_button = False
-    for _ in range(2):
-        clicked = False
-        try:
-            clicked = bool(await page.evaluate(JS_CLICK_HIKE_NEXT))
-        except Exception:
-            clicked = False
-        if not clicked:
-            clicked = await click_button_by_text(
-                page, _NEXT_TEXTS, max_len=12, allow_substring=False
-            )
-        if not clicked:
-            break
-        had_button = True
-        for _ in range(8):
-            await page.wait_for_timeout(400)
-            question = await _visible_question(page)
-            if question is None:
-                continue
-            if current_sig is None:
-                return True, True
-            next_info = await _extract_question_info(question)
-            if build_question_signature(next_info) != current_sig:
-                return True, True
+    advanced, had_button = await goto_next_by_clicks(
+        page,
+        click_next_fn=lambda: _click_hike_next(page),
+        visible_fn=_visible_question,
+        sig_fn=_question_signature,
+        current_sig=current_sig,
+        attempts=2,
+    )
+    if advanced:
+        return True, True
 
     # 兜底：通过答题卡跳转到下一道未访题（支持单页无下一题按钮或从中间题续答场景）
     cards = await _answer_card_info(page)
@@ -577,49 +556,35 @@ async def _goto_next(
             try:
                 if await page.evaluate(JS_CLICK_CARD_INDEX, card_idx):
                     had_button = True
-                    for _ in range(8):
-                        await page.wait_for_timeout(400)
-                        question = await _visible_question(page)
-                        if question is None:
-                            continue
-                        next_info = await _extract_question_info(question)
-                        if build_question_signature(next_info) != current_sig:
-                            return True, True
-            except Exception:
+                    if await wait_for_question_change(
+                        page,
+                        _visible_question,
+                        _question_signature,
+                        current_sig,
+                    ):
+                        return True, True
+            except Exception as exc:
+                logger.debug(f"点击答题卡第 {card_idx} 项切换失败: {exc}")
                 continue
     return False, had_button
 
 
 async def _confirm_dialog(page) -> bool:
-    clicked = False
-    for _ in range(3):
-        if not await click_button_by_text(page, _CONFIRM_TEXTS, max_len=12):
-            break
-        clicked = True
-        await page.wait_for_timeout(800)
-    return clicked
+    return await confirm_dialog_loop(page, _CONFIRM_TEXTS)
 
 
 async def _save_or_submit(page, auto_submit: bool, label: str = "校内课作业") -> bool:
-    if auto_submit:
-        if not await click_button_by_text(page, _SUBMIT_TEXTS, max_len=12):
-            logger.warn(f"{label}页未找到提交按钮, 请手动提交.")
-            logger.event("校内课作业提交", 结果="未找到按钮")
-            return False
-        await page.wait_for_timeout(1200)
-        await _confirm_dialog(page)
-        logger.info(f"{label}页已点击提交并处理确认弹窗.")
-        logger.event("校内课作业提交", 结果="已提交")
-        return True
-    if await click_button_by_text(page, _SAVE_TEXTS, max_len=12):
-        await page.wait_for_timeout(800)
-        await _confirm_dialog(page)
-        logger.info(f"{label}答案已暂存, 请核对后自行提交.")
-        logger.event("校内课作业提交", 结果="已暂存")
-    else:
-        logger.info(f"{label}作答完成, 请核对后自行提交.")
-        logger.event("校内课作业提交", 结果="未提交")
-    return False
+    return await save_or_submit_page(
+        page,
+        auto_submit,
+        click_fn=lambda p, texts: click_button_by_text(p, texts, max_len=12),
+        confirm_fn=_confirm_dialog,
+        save_texts=_SAVE_TEXTS,
+        submit_texts=_SUBMIT_TEXTS,
+        log=logger,
+        label=label,
+        event_name="校内课作业提交",
+    )
 
 
 async def _solve_with_vision(
@@ -773,8 +738,8 @@ async def auto_answer_hike_homework(
 
     try:
         await page.wait_for_load_state("domcontentloaded", timeout=20000)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(f"等待{label}页面加载完成超时或异常: {exc}")
 
     # 若触发人机验证先处理
     try:
@@ -782,8 +747,8 @@ async def auto_answer_hike_homework(
 
         if await captcha_visible(page):
             await _settle_captcha(page, config)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(f"检测或处理{label}页人机验证异常: {exc}")
 
     question = await _wait_question(page, timeout=30.0)
     if question is None:
@@ -1026,5 +991,5 @@ async def auto_answer_hike_homework(
         if callable(close_ai):
             try:
                 close_ai()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"关闭智慧树 AI 答题会话失败: {exc}")

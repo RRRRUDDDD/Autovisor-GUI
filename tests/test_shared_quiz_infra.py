@@ -170,5 +170,138 @@ class QuizDomTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(page.calls), 2)
 
 
+class HomeworkDomTests(unittest.IsolatedAsyncioTestCase):
+    async def test_find_visible_question_and_options_fallback_selectors(self):
+        from modules.homework_dom import (
+            find_visible_options,
+            find_visible_question,
+            goto_next_by_clicks,
+            wait_visible_question,
+        )
+
+        class _Handle:
+            def __init__(self, box):
+                self._box = box
+
+            async def bounding_box(self):
+                return self._box
+
+        hidden = _Handle({"width": 0, "height": 0})
+        visible_q = _Handle({"width": 300, "height": 120})
+        visible_opt = _Handle({"width": 80, "height": 24})
+
+        class _Page:
+            def __init__(self):
+                self.waits = 0
+
+            async def query_selector_all(self, selector):
+                if selector == ".first":
+                    return [hidden]
+                if selector == ".second":
+                    return [visible_q]
+                return []
+
+            async def wait_for_timeout(self, _ms):
+                self.waits += 1
+
+        class _Container:
+            async def query_selector_all(self, selector):
+                if selector == ".missing":
+                    return [hidden]
+                if selector == "label":
+                    return [hidden, visible_opt]
+                return []
+
+        page = _Page()
+        self.assertIs(await find_visible_question(page, (".first", ".second")), visible_q)
+        self.assertEqual(await find_visible_options(_Container(), (".missing", "label")), [visible_opt])
+
+        # reraise_target_closed propagates TargetClosedError
+        async def _boom(_page):
+            raise TargetClosedError("closed")
+
+        with self.assertRaises(TargetClosedError):
+            await wait_visible_question(page, _boom, timeout=0.1, reraise_target_closed=True)
+
+        # goto_next_by_clicks advances once signature changes
+        sigs = iter(["sig-1", "sig-2"])
+
+        async def _click_ok():
+            return True
+
+        async def _visible(_page):
+            return visible_q
+
+        async def _sig(_handle):
+            return next(sigs, "sig-2")
+
+        advanced, had_btn = await goto_next_by_clicks(
+            page,
+            click_next_fn=_click_ok,
+            visible_fn=_visible,
+            sig_fn=_sig,
+            current_sig="sig-1",
+            attempts=2,
+            polls=3,
+            poll_ms=0,
+        )
+        self.assertEqual((advanced, had_btn), (True, True))
+
+        # No next button returns (False, False)
+        async def _click_none():
+            return False
+
+        self.assertEqual(
+            await goto_next_by_clicks(
+                page,
+                click_next_fn=_click_none,
+                visible_fn=_visible,
+                sig_fn=_sig,
+                current_sig="sig-1",
+                attempts=2,
+            ),
+            (False, False),
+        )
+
+
+class ExtractedPackagesSmokeTests(unittest.TestCase):
+    def test_storage_and_zhidao_collaborators_import_and_compose(self):
+        from modules.storage import (
+            AiQuestionRepo,
+            LegacyJsonMigrator,
+            SqliteDatabase,
+            StoreTransferService,
+            ZhidaoQuestionRepo,
+        )
+        from modules.zhidao import (
+            HomeworkAnswerStrategy,
+            HomeworkReviewCoordinator,
+            HttpCaptchaHelper,
+            merge_question_rows,
+        )
+        from modules.zhs_api import CaptchaRequiredError
+
+        self.assertTrue(
+            HttpCaptchaHelper.is_minus_12_captcha(CaptchaRequiredError("err", code="-12"))
+        )
+        self.assertFalse(
+            HttpCaptchaHelper.is_minus_12_captcha(CaptchaRequiredError("err", code="-10"))
+        )
+        merged = merge_question_rows(
+            {"id": 1, "correct_options": [], "wrong_options": [["1"]]},
+            {"id": 2, "correct_options": ["2"], "wrong_options": [["3"]], "ai_analysis": "tip"},
+        )
+        self.assertEqual(merged["correct_options"], ["2"])
+        self.assertEqual(merged["wrong_options"], [["1"], ["3"]])
+        self.assertEqual(merged["ai_analysis"], "tip")
+        self.assertIsNotNone(HomeworkAnswerStrategy)
+        self.assertIsNotNone(HomeworkReviewCoordinator)
+        self.assertIsNotNone(SqliteDatabase)
+        self.assertIsNotNone(ZhidaoQuestionRepo)
+        self.assertIsNotNone(AiQuestionRepo)
+        self.assertIsNotNone(LegacyJsonMigrator)
+        self.assertIsNotNone(StoreTransferService)
+
+
 if __name__ == "__main__":
     unittest.main()

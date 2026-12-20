@@ -13,30 +13,55 @@ import time
 
 from modules import llm
 from modules.answer_parser import parse_vision_answer
+from modules.homework_dom import (
+    CONFIRM_TEXTS as _CONFIRM_TEXTS,
+    JS_IMAGES_READY as JS_IMAGES_READY,
+    NEXT_TEXTS as _NEXT_TEXTS,
+    SUBMIT_TEXTS as _SUBMIT_TEXTS,
+    VISION_PROMPT as VISION_PROMPT,
+    apply_choice as _apply_choice,
+    click_option as _click_option,
+    confirm_dialog_loop,
+    find_visible_options,
+    find_visible_question,
+    goto_next_by_clicks,
+    save_or_submit_page,
+    wait_question_images,
+    wait_visible_question,
+)
 from modules.logger import Logger
 from modules.quiz_dom import (
-    JS_CLICK_OPTION,
+    JS_CLICK_OPTION as JS_CLICK_OPTION,
     JS_FILL_CONTAINER as JS_FILL,
-    JS_OPTION_CHECKED,
+    JS_OPTION_CHECKED as JS_OPTION_CHECKED,
     click_button_by_text,
 )
+
+__all__ = [
+    "JS_CLICK_OPTION",
+    "JS_FILL",
+    "JS_HAS_ANSWER",
+    "JS_HAS_IMAGE",
+    "JS_IMAGES_READY",
+    "JS_OPTION_CHECKED",
+    "JS_QUESTION_TYPE",
+    "JS_SIGNATURE",
+    "VISION_PROMPT",
+    "_click_option",
+    "auto_answer_hike_homework",
+    "auto_answer_homework",
+    "is_hike_homework_url",
+    "is_homework_url",
+    "is_non_quiz_exam_page",
+    "parse_vision_answer",
+]
 
 logger = Logger()
 
 _QUESTION_SELECTOR = ".examPaper_subject"
 _OPTION_SELECTOR = ".nodeLab"
-_NEXT_TEXTS = ("下一题", "下一页", "下一个", "下一步")
+_OPTION_SELECTORS = (_OPTION_SELECTOR, "label", "input[type=radio]", "input[type=checkbox]")
 _SAVE_TEXTS = ("暂存作业", "暂存试卷", "保存作业", "保存")
-_SUBMIT_TEXTS = ("提交作业", "提交试卷", "交卷", "提交")
-_CONFIRM_TEXTS = ("确定", "确认", "确认提交", "确定提交", "继续提交", "确认交卷")
-
-VISION_PROMPT = """你是一名网课答题助手。图片是智慧树作业/考试的一道题，包含题干和选项。
-请直接给出正确答案，只输出一个结果:
-- 单选题: 输出一个选项字母，如 B
-- 多选题: 输出全部正确选项字母，如 ABD
-- 判断题: 按从上到下的顺序把两个选项当作 A、B，输出正确的一个
-- 填空题: 输出「FILL: 答案原文」
-选项按图片中从上到下的顺序依次为 A、B、C、D、E、F...，不要输出解释或多余文字。"""
 
 JS_SIGNATURE = r"""
 el => {
@@ -87,19 +112,6 @@ el => {
   return [...el.querySelectorAll(".nodeLab")].some(node => {
     const cls = (node.className || "") + " " + ((node.parentElement && node.parentElement.className) || "");
     return /(^|\s)(active|checked|selected|is-active|is-checked|is-selected)(\s|$)/.test(cls);
-  });
-}
-"""
-
-JS_IMAGES_READY = r"""
-el => {
-  const imgs = [...el.querySelectorAll("img")].filter(i => {
-    const r = i.getBoundingClientRect();
-    return r.width > 0 || r.height > 0 || i.getAttribute("src") || i.getAttribute("data-src");
-  });
-  return imgs.every(i => {
-    if (i.getAttribute("lazy") === "loading") return false;
-    return i.complete && i.naturalWidth > 0;
   });
 }
 """
@@ -155,28 +167,11 @@ def is_non_quiz_exam_page(url: str) -> bool:
 
 
 async def _visible_question(page):
-    handles = await page.query_selector_all(_QUESTION_SELECTOR)
-    for handle in handles:
-        try:
-            box = await handle.bounding_box()
-        except Exception:
-            box = None
-        if box and box.get("width", 0) > 20 and box.get("height", 0) > 20:
-            return handle
-    return None
+    return await find_visible_question(page, _QUESTION_SELECTOR)
 
 
 async def _wait_question(page, timeout: float = 30.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            handle = await _visible_question(page)
-        except Exception:
-            handle = None
-        if handle is not None:
-            return handle
-        await page.wait_for_timeout(500)
-    return None
+    return await wait_visible_question(page, _visible_question, timeout=timeout)
 
 
 async def _signature(handle) -> str:
@@ -209,86 +204,11 @@ async def _has_dom_image(handle) -> bool:
 
 async def _wait_question_images(handle, timeout: float = 5.0) -> None:
     """等待题干/选项中的懒加载图片渲染完成, 避免视觉模型截到空白占位图."""
-    evaluate = getattr(handle, "evaluate", None)
-    if not callable(evaluate):
-        return
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            if bool(await evaluate(JS_IMAGES_READY)):
-                return
-        except Exception:
-            return
-        await asyncio.sleep(0.15)
+    await wait_question_images(handle, timeout=timeout, js_images_ready=JS_IMAGES_READY)
 
 
 async def _visible_options(handle) -> list:
-    handles = await handle.query_selector_all(_OPTION_SELECTOR)
-    visible = []
-    for item in handles:
-        try:
-            box = await item.bounding_box()
-        except Exception:
-            box = None
-        if box and box.get("width", 0) > 0 and box.get("height", 0) > 0:
-            visible.append(item)
-    if visible:
-        return visible
-    for selector in ("label", "input[type=radio]", "input[type=checkbox]"):
-        candidates = await handle.query_selector_all(selector)
-        visible = []
-        for item in candidates:
-            try:
-                box = await item.bounding_box()
-            except Exception:
-                box = None
-            if box and box.get("width", 0) > 0 and box.get("height", 0) > 0:
-                visible.append(item)
-        if visible:
-            return visible
-    return []
-
-
-async def _click_option(handle) -> bool:
-    try:
-        if await handle.evaluate(JS_OPTION_CHECKED):
-            return True
-    except Exception:
-        pass
-    try:
-        await handle.scroll_into_view_if_needed(timeout=2000)
-    except Exception:
-        pass
-    try:
-        await handle.click(timeout=4000)
-    except Exception:
-        try:
-            if not await handle.evaluate(JS_CLICK_OPTION):
-                return False
-        except Exception:
-            return False
-    await asyncio.sleep(0.2)
-    try:
-        return bool(await handle.evaluate(JS_OPTION_CHECKED))
-    except Exception:
-        return True
-
-
-async def _apply_choice(options: list, idxs: list[int], allow_uncheck: bool = False) -> int:
-    """按目标下标点选; 多选时取消多余的旧选项。返回成功选中的目标个数。"""
-    matched = 0
-    for pos, option in enumerate(options):
-        if pos in idxs:
-            if await _click_option(option):
-                matched += 1
-        elif allow_uncheck:
-            try:
-                if await option.evaluate(JS_OPTION_CHECKED):
-                    await option.click(timeout=3000)
-                    await asyncio.sleep(0.1)
-            except Exception:
-                pass
-    return matched
+    return await find_visible_options(handle, _OPTION_SELECTORS)
 
 
 async def _fill_question(handle, value: str) -> bool:
@@ -320,13 +240,7 @@ async def _question_total(page) -> int:
 
 
 async def _confirm(page) -> bool:
-    clicked = False
-    for _ in range(3):
-        if not await _click_text(page, _CONFIRM_TEXTS):
-            break
-        clicked = True
-        await page.wait_for_timeout(800)
-    return clicked
+    return await confirm_dialog_loop(page, _CONFIRM_TEXTS, click_fn=_click_text)
 
 
 async def _goto_next(page, current_sig: str | None = None) -> tuple[bool, bool]:
@@ -335,43 +249,28 @@ async def _goto_next(page, current_sig: str | None = None) -> tuple[bool, bool]:
     返回 (是否已切换, 是否存在下一题按钮)。按钮不存在表示已到最后一题;
     按钮存在但题目不变通常是有题未作答, 调用方应停止且避免自动提交。
     """
-    had_button = False
-    for _ in range(3):
-        if not await _click_text(page, _NEXT_TEXTS):
-            return False, had_button
-        had_button = True
-        for _ in range(8):
-            await page.wait_for_timeout(400)
-            question = await _visible_question(page)
-            if question is None:
-                continue
-            if current_sig is None:
-                return True, True
-            if await _signature(question) != current_sig:
-                return True, True
-    return False, True
+    return await goto_next_by_clicks(
+        page,
+        click_next_fn=lambda: _click_text(page, _NEXT_TEXTS),
+        visible_fn=_visible_question,
+        sig_fn=_signature,
+        current_sig=current_sig,
+        attempts=3,
+    )
 
 
 async def _save_or_submit(page, auto_submit: bool) -> bool:
-    if auto_submit:
-        if not await _click_text(page, _SUBMIT_TEXTS):
-            logger.warn("作业/考试页未找到提交按钮, 请手动提交.")
-            logger.event("作业提交", 结果="未找到按钮")
-            return False
-        await page.wait_for_timeout(1200)
-        await _confirm(page)
-        logger.info("作业/考试页已点击提交并处理确认弹窗.")
-        logger.event("作业提交", 结果="已提交")
-        return True
-    if await _click_text(page, _SAVE_TEXTS):
-        await page.wait_for_timeout(800)
-        await _confirm(page)
-        logger.info("作业/考试答案已暂存, 请核对后自行提交.")
-        logger.event("作业提交", 结果="已暂存")
-    else:
-        logger.info("作业/考试作答完成, 请核对后自行提交.")
-        logger.event("作业提交", 结果="未提交")
-    return False
+    return await save_or_submit_page(
+        page,
+        auto_submit,
+        click_fn=_click_text,
+        confirm_fn=_confirm,
+        save_texts=_SAVE_TEXTS,
+        submit_texts=_SUBMIT_TEXTS,
+        log=logger,
+        label="作业/考试",
+        event_name="作业提交",
+    )
 
 
 _API_KIND_FLAGS = {
@@ -393,7 +292,8 @@ def _captcha_modules():
     try:
         import numpy as np
         import cv2
-    except Exception:
+    except ImportError as exc:
+        logger.debug(f"自动滑块可选依赖不可用: {exc}")
         return None
     return [np, cv2]
 
@@ -513,7 +413,8 @@ async def _try_zhidao_api(page, config, params: dict) -> dict:
     cookies = await page.context.cookies()
     try:
         user_agent = await page.evaluate("navigator.userAgent")
-    except Exception:
+    except Exception as exc:
+        logger.debug(f"读取页面 User-Agent 失败: {exc}")
         user_agent = ""
     proxy = str(getattr(config, "proxy", "") or "").strip()
     client = ZhsApiClient(cookies, proxy=proxy, user_agent=user_agent)
@@ -610,7 +511,8 @@ async def auto_answer_homework(
             from modules.zhidao_homework_api import parse_exam_page_url
 
             params = parse_exam_page_url(getattr(page, "url", ""))
-        except Exception:
+        except Exception as exc:
+            logger.debug(f"解析作业/考试页 URL 参数失败: {exc}")
             params = {}
     if not skip_api and params and _api_enabled(config, params["kind"]):
         logger.info("检测到知到作业/考试页, 优先使用加密 API 明文作答 ...")
@@ -654,8 +556,8 @@ async def auto_answer_homework(
 
     try:
         await page.wait_for_load_state("domcontentloaded", timeout=20000)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(f"等待作业页面加载完成超时或异常: {exc}")
 
     question = await _wait_question(page, timeout=30)
     if question is None:
