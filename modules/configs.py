@@ -91,7 +91,8 @@ class Config:
                 'script-option', 'autoHideOnBlurSeconds', 0, min_value=0
             )
             self.autoHideOnBlurSeconds = min(self.autoHideOnBlurSeconds, 3600)
-            # AI 智慧课: 资源阶段是否每次都全量复核(默认 True; 开启=全量复核不易漏项但更耗时, 关闭=只补查未核对/失败项更省时但少一层兜底)
+            # AI 智慧课: 资源阶段是否每次都全量复核(默认 True)
+            # 开启=全量复核不易漏项但更耗时, 关闭=只补查未核对/失败项更省时但少一层兜底
             self.fullResourceRecheck = self.get_bool_field(
                 'script-option', 'fullResourceRecheck', fallback=True
             )
@@ -414,7 +415,8 @@ enableHideWindow = True
 ;浏览器失焦多少秒后自动移出屏幕外(0=关闭, 默认0; 仅当窗口被遮挡或最小化时计时, 双屏并排仍可见时不移出)
 ;任意时刻可用全局快捷键 Ctrl+Alt+H 手动切换「屏幕外 / 前台」
 autoHideOnBlurSeconds = 0
-;AI智慧课: 资源阶段是否每次都全量复核所有知识点(默认:True; 开启=全量复核不易漏项但更耗时, 关闭=只补查未核对/失败项更省时但少一层兜底)
+;AI智慧课: 资源阶段是否每次都全量复核所有知识点(默认:True)
+;开启=全量复核不易漏项但更耗时, 关闭=只补查未核对/失败项更省时但少一层兜底
 fullResourceRecheck = True
 ;刷课任务完成后自动关机(默认:False, 仅正常完成或达到课程时限时倒计时60秒关机, 手动停止/出错不关机)
 shutdownOnComplete = False
