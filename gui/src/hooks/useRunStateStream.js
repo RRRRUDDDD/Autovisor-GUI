@@ -94,10 +94,10 @@ export function useRunStateStream({
         prevRunStatusRef.current = nextStatus;
 
         if (nextState?.shutdown?.state !== 'scheduled' && !nextState?.shutdownOnComplete) {
-          setCancelShutdownError('');
+          setCancelShutdownError?.('');
         }
         if (!isActiveRunStatus(nextStatus)) {
-          setStopping(false);
+          setStopping?.(false);
         }
         const transitionedToTerminal =
           isActiveRunStatus(prevStatus) && !isActiveRunStatus(nextStatus);

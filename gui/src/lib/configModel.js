@@ -1,5 +1,114 @@
 import { inferLlmProvider, normalizeLlmApiFormat } from './llmProviders';
 
+/**
+ * @typedef {'' | 'Windows' | 'ServerChan' | 'Qmsg' | 'Bark' | 'Telegram'} NotificationProviderId
+ *
+ * @typedef {Object} NotificationProviderOption
+ * @property {NotificationProviderId} value
+ * @property {string} label
+ * @property {string} hint
+ *
+ * @typedef {'zhidao_homework' | 'zhidao_exam' | 'ai_homework' | 'ai_exam' | 'popup_quiz'} QuestionBankScope
+ *
+ * @typedef {'assist' | 'direct_first'} QuestionBankMode
+ *
+ * @typedef {Object} QuestionBankModeOption
+ * @property {QuestionBankMode} value
+ * @property {string} label
+ * @property {string} shortLabel
+ * @property {string} description
+ *
+ * @typedef {Object} CourseTypeInfo
+ * @property {string} key
+ * @property {string} label
+ * @property {string} cls
+ *
+ * @typedef {Object} CourseUrlExtractionResult
+ * @property {string[]} valid
+ * @property {string[]} invalid
+ *
+ * @typedef {Object} CourseItem
+ * @property {string} id
+ * @property {string} title
+ * @property {string} url
+ * @property {boolean} enabled
+ * @property {string} teacher
+ * @property {string} school
+ * @property {string} progress
+ * @property {string} courseType
+ * @property {boolean} autoDetected
+ *
+ * @typedef {Object} LlmConfig
+ * @property {string} provider
+ * @property {string} apiFormat
+ * @property {string} apiKey
+ * @property {string} apiBase
+ * @property {string} model
+ * @property {string} visionModel
+ * @property {string} apiVersion
+ * @property {boolean} autoSubmit
+ * @property {number} streamTimeout
+ * @property {number} streamIdleTimeout
+ * @property {string} questionBankToken
+ * @property {string} questionBankUrl
+ * @property {QuestionBankScope[]} questionBankScopes
+ * @property {QuestionBankMode} questionBankMode
+ *
+ * @typedef {Object} AutovisorConfig
+ * @property {'phone' | 'student'} loginMode
+ * @property {string} username
+ * @property {string} schoolId
+ * @property {string} schoolName
+ * @property {string} studentId
+ * @property {string} password
+ * @property {boolean} qrLogin
+ * @property {boolean} qrTerminal
+ * @property {boolean} qrUnicode
+ * @property {string} qrSaveDir
+ * @property {'Edge' | 'Chrome' | 'Chromium'} driver
+ * @property {string} exePath
+ * @property {string} proxy
+ * @property {boolean} attachExistingChrome
+ * @property {string} cdpUrl
+ * @property {boolean} enableAutoCaptcha
+ * @property {boolean} enableHideWindow
+ * @property {number} autoHideOnBlurSeconds
+ * @property {boolean} fullResourceRecheck
+ * @property {boolean} shutdownOnComplete
+ * @property {boolean} enableDebugLog
+ * @property {NotificationProviderId} notificationProvider
+ * @property {string} notificationUrl
+ * @property {string} notificationTgChatId
+ * @property {boolean} notifyOnVerify
+ * @property {boolean} notifyOnFinish
+ * @property {boolean} notifyOnError
+ * @property {number} limitMaxTime
+ * @property {number} limitSpeed
+ * @property {boolean} soundOff
+ * @property {boolean} reviewMode
+ * @property {boolean} quizOnlyMode
+ * @property {boolean} enableExamApi
+ * @property {boolean} enableReviewExamApi
+ * @property {boolean} enableZhidaoQuiz
+ * @property {boolean} enableMastery
+ * @property {boolean} skipAiFreeExam
+ * @property {number} masteryTarget
+ * @property {boolean} enablePptReference
+ * @property {boolean} enablePopupIntercept
+ * @property {boolean} enableHomeworkApi
+ * @property {number} homeworkThreshold
+ * @property {number} homeworkMaxRedo
+ * @property {boolean} enableFormalExamApi
+ * @property {boolean} forceRedoAnswered
+ * @property {number} logMaxSizeMb
+ * @property {number} logRetentionDays
+ * @property {number} logMaxFiles
+ * @property {number} logCompressAfterDays
+ * @property {LlmConfig} llm
+ * @property {CourseItem[]} courses
+ * @property {Record<string, string>} mirrors
+ */
+
 const URL_PATTERN = /^https:\/\/[-A-Za-z0-9+&@#/%?=~_|!:,.;]+[-A-Za-z0-9+&@#/%=~_|]$/i;
 const PROXY_SCHEMES = new Set(['http:', 'https:', 'socks5:', 'socks5h:']);
 
@@ -30,6 +139,7 @@ function parseStrictUrl(raw, allowedSchemes) {
   }
 }
 
+/** @type {NotificationProviderOption[]} */
 export const NOTIFICATION_PROVIDERS = [
   { value: '', label: '不使用通知', hint: '' },
   { value: 'Windows', label: 'Windows 系统通知', hint: '' },
@@ -45,6 +155,10 @@ export const NOTIFICATION_PROVIDERS = [
 
 const VALID_NOTIFICATION_PROVIDERS = new Set(NOTIFICATION_PROVIDERS.map((p) => p.value));
 
+/**
+ * @param {unknown} raw
+ * @returns {NotificationProviderId}
+ */
 export function normalizeNotificationProvider(raw) {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return '';
@@ -54,12 +168,20 @@ export function normalizeNotificationProvider(raw) {
   return matched ? matched.value : '';
 }
 
+/**
+ * @param {unknown} provider
+ * @returns {string}
+ */
 export function notificationProviderLabel(provider) {
   const normalized = normalizeNotificationProvider(provider);
   const found = NOTIFICATION_PROVIDERS.find((p) => p.value === normalized);
   return found && found.value ? found.label : '';
 }
 
+/**
+ * @param {Partial<AutovisorConfig> | null | undefined} cfg
+ * @returns {boolean}
+ */
 export function isNotificationConfigured(cfg) {
   const provider = normalizeNotificationProvider(cfg?.notificationProvider);
   if (!provider) return false;
@@ -83,6 +205,7 @@ export const QUESTION_BANK_SCOPES = [
 const VALID_QUESTION_BANK_SCOPES = QUESTION_BANK_SCOPES.map((item) => item.value);
 export const DEFAULT_QUESTION_BANK_SCOPES = ['zhidao_exam', 'ai_exam'];
 
+/** @type {QuestionBankModeOption[]} */
 export const QUESTION_BANK_MODES = [
   {
     value: 'assist',
@@ -101,11 +224,19 @@ export const QUESTION_BANK_MODES = [
 const VALID_QUESTION_BANK_MODES = new Set(QUESTION_BANK_MODES.map((item) => item.value));
 export const DEFAULT_QUESTION_BANK_MODE = 'assist';
 
+/**
+ * @param {unknown} raw
+ * @returns {QuestionBankMode}
+ */
 export function normalizeQuestionBankMode(raw) {
   const value = String(raw || '').trim().toLowerCase();
   return VALID_QUESTION_BANK_MODES.has(value) ? value : DEFAULT_QUESTION_BANK_MODE;
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {QuestionBankScope[]}
+ */
 export function normalizeQuestionBankScopes(raw) {
   if (raw === undefined || raw === null) {
     return [...DEFAULT_QUESTION_BANK_SCOPES];
@@ -125,6 +256,9 @@ export function normalizeQuestionBankScopes(raw) {
   return VALID_QUESTION_BANK_SCOPES.filter((s) => allowed.has(s));
 }
 
+/**
+ * @returns {LlmConfig}
+ */
 export function defaultLlmConfig() {
   return {
     provider: 'deepseek',
@@ -144,6 +278,9 @@ export function defaultLlmConfig() {
   };
 }
 
+/**
+ * @returns {AutovisorConfig}
+ */
 export function defaultConfig() {
   return {
     loginMode: 'phone',
@@ -206,18 +343,34 @@ export function defaultConfig() {
   };
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {boolean}
+ */
 export function isValidCourseUrl(raw) {
   return URL_PATTERN.test(String(raw || '').trim());
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {boolean}
+ */
 export function isValidProxyUrl(raw) {
   return parseStrictUrl(raw, PROXY_SCHEMES).ok;
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {boolean}
+ */
 export function isValidLlmApiBase(raw) {
   return parseStrictUrl(raw, new Set(['http:', 'https:'])).ok;
 }
 
+/**
+ * @param {unknown} rawUrl
+ * @returns {CourseTypeInfo}
+ */
 export function detectCourseType(rawUrl) {
   const url = String(rawUrl || '').toLowerCase();
   if (/\/dohomework\//.test(url)) {
@@ -263,6 +416,11 @@ export function detectCourseType(rawUrl) {
   return { key: 'custom', label: '自定义链接', cls: 'bg-warning-container text-on-warning-container' };
 }
 
+/**
+ * @param {string} rawUrl
+ * @param {number} [index=1]
+ * @returns {string}
+ */
 export function inferCourseTitle(rawUrl, index = 1) {
   const type = detectCourseType(rawUrl);
   try {
@@ -289,6 +447,10 @@ export function inferCourseTitle(rawUrl, index = 1) {
   return `${type.label} ${index}`;
 }
 
+/**
+ * @param {unknown} text
+ * @returns {CourseUrlExtractionResult}
+ */
 export function extractCourseUrlsFromText(text) {
   const lines = String(text || '')
     .split(/[\r\n]+/)
@@ -314,6 +476,11 @@ export function extractCourseUrlsFromText(text) {
   return { valid, invalid };
 }
 
+/**
+ * Normalize an arbitrary backend/UI config object into a complete {@link AutovisorConfig}.
+ * @param {Record<string, any> | null | undefined} raw
+ * @returns {AutovisorConfig}
+ */
 export function normalizeConfig(raw) {
   const base = defaultConfig();
   if (!raw || typeof raw !== 'object') return base;
@@ -497,6 +664,10 @@ export function normalizeConfig(raw) {
   };
 }
 
+/**
+ * @param {number | string | null | undefined} seconds
+ * @returns {string}
+ */
 export function formatAutoHideDuration(seconds) {
   const total = Math.max(0, Math.round(Number(seconds) || 0));
   if (total <= 0) return '';
@@ -506,6 +677,10 @@ export function formatAutoHideDuration(seconds) {
   return rem === 0 ? `${mins} 分钟` : `${mins} 分 ${rem} 秒`;
 }
 
+/**
+ * @param {Partial<AutovisorConfig> | Record<string, any> | null | undefined} cfg
+ * @returns {string}
+ */
 export function configSnapshot(cfg) {
   return JSON.stringify(normalizeConfig(cfg));
 }
