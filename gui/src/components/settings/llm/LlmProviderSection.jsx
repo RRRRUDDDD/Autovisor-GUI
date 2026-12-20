@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, Loader2, PlugZap, Sparkles } from 'lucide-react';
 import Button from '../../ui/Button';
 import Input from '../../ui/Input';
@@ -31,6 +31,16 @@ export default function LlmProviderSection({
   const [fetchingModels, setFetchingModels] = useState(false);
   const [fetchedModels, setFetchedModels] = useState([]);
   const [fetchModelsError, setFetchModelsError] = useState('');
+  const mountedRef = useRef(true);
+  const testSeqRef = useRef(0);
+  const fetchModelsSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const llmProviderMeta = useMemo(() => getLlmProvider(llmProviderId), [llmProviderId]);
   const llmFormatMeta = useMemo(
@@ -54,6 +64,8 @@ export default function LlmProviderSection({
   }, [fetchedModels]);
 
   const handleLlmPatch = (patch) => {
+    testSeqRef.current += 1;
+    fetchModelsSeqRef.current += 1;
     setLlmTestResult(null);
     setFetchModelsError('');
     updateLlmField(patch);
@@ -61,6 +73,8 @@ export default function LlmProviderSection({
 
   const handleSelectLlmProvider = (providerId) => {
     const preset = getLlmProvider(providerId);
+    testSeqRef.current += 1;
+    fetchModelsSeqRef.current += 1;
     setLlmTestResult(null);
     setFetchedModels([]);
     setFetchModelsError('');
@@ -84,6 +98,7 @@ export default function LlmProviderSection({
 
   const handleTestLlmConnection = async () => {
     if (!onTestLlmConnection) return;
+    const seq = ++testSeqRef.current;
     setTestingLlm(true);
     setLlmTestResult(null);
     try {
@@ -91,19 +106,24 @@ export default function LlmProviderSection({
         llm,
         proxy: proxy || '',
       });
+      if (!mountedRef.current || testSeqRef.current !== seq) return;
       setLlmTestResult({ type: 'success', message: message || '大模型连接测试成功' });
     } catch (err) {
+      if (!mountedRef.current || testSeqRef.current !== seq) return;
       setLlmTestResult({
         type: 'error',
         message: err?.message || String(err) || '大模型连接测试失败',
       });
     } finally {
-      setTestingLlm(false);
+      if (mountedRef.current && testSeqRef.current === seq) {
+        setTestingLlm(false);
+      }
     }
   };
 
   const handleFetchLlmModels = async () => {
     if (!onFetchLlmModels) return;
+    const seq = ++fetchModelsSeqRef.current;
     setFetchingModels(true);
     setFetchModelsError('');
     try {
@@ -111,15 +131,19 @@ export default function LlmProviderSection({
         llm,
         proxy: proxy || '',
       });
+      if (!mountedRef.current || fetchModelsSeqRef.current !== seq) return;
       if (Array.isArray(models) && models.length > 0) {
         setFetchedModels(models);
       } else {
         setFetchModelsError('接口未返回模型列表，请手动输入模型名称');
       }
     } catch (err) {
+      if (!mountedRef.current || fetchModelsSeqRef.current !== seq) return;
       setFetchModelsError(err?.message || String(err) || '拉取模型列表失败');
     } finally {
-      setFetchingModels(false);
+      if (mountedRef.current && fetchModelsSeqRef.current === seq) {
+        setFetchingModels(false);
+      }
     }
   };
 

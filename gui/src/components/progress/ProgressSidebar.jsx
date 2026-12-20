@@ -68,7 +68,7 @@ function MasteryProgressBlock({ runState, config, isReviewMode, isQuizOnlyMode }
   );
 }
 
-export default function ProgressSidebar({
+const ProgressSidebar = memo(function ProgressSidebar({
   runState,
   config,
   status,
@@ -263,4 +263,6 @@ export default function ProgressSidebar({
       </section>
     </aside>
   );
-}
+});
+
+export default ProgressSidebar;

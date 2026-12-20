@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Loader2, RotateCcw, StopCircle } from 'lucide-react';
 import Button from '../ui/Button';
 import { MODE_LABELS } from './progressMeta';
 
-export default function ProgressHeaderBar({
+const ProgressHeaderBar = memo(function ProgressHeaderBar({
   statusMeta,
   mode,
   isQuizOnlyMode,
@@ -99,4 +99,6 @@ export default function ProgressHeaderBar({
       </div>
     </div>
   );
-}
+});
+
+export default ProgressHeaderBar;

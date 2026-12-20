@@ -49,6 +49,8 @@ export default function App() {
   const mountedRef = useRef(true);
   const preReviewLimitRef = useRef(null);
   const courseSyncNoticeSetterRef = useRef(null);
+  const loadSeqRef = useRef(0);
+  const sessionEpochRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -122,6 +124,8 @@ export default function App() {
     setSaveStatus,
     setView,
     setActiveTab,
+    mountedRef,
+    sessionEpochRef,
   });
 
   const {
@@ -155,6 +159,8 @@ export default function App() {
     cookieImportAttemptRef,
     setCookieImportState,
     finalizeCookieImport,
+    mountedRef,
+    sessionEpochRef,
   });
   courseSyncNoticeSetterRef.current = setCourseSyncNotice;
 
@@ -173,6 +179,7 @@ export default function App() {
   });
 
   const loadAll = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setLoadError('');
     try {
@@ -181,6 +188,7 @@ export default function App() {
         tauriApi.loadConfig(),
         tauriApi.getRunState(),
       ]);
+      if (!mountedRef.current || loadSeqRef.current !== seq) return;
       setRuntime(rt);
       applyBackendConfig(cfg);
       runStateStore.reset(st);
@@ -191,9 +199,12 @@ export default function App() {
         setActiveTab('progress');
       }
     } catch (err) {
+      if (!mountedRef.current || loadSeqRef.current !== seq) return;
       setLoadError(err?.message || String(err) || '初始化配置失败');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && loadSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, [applyBackendConfig, runStateStore, prevRunStatusRef]);
 

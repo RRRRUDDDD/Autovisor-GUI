@@ -34,32 +34,52 @@ export default function LogHistoryCard({
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [selectedLog, setSelectedLog] = useState(null);
   const [logContent, setLogContent] = useState('');
+  const mountedRef = useRef(true);
+  const logListSeqRef = useRef(0);
   const logReadSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const refreshLogs = useCallback(async () => {
     if (!onListLogFiles) return;
+    const seq = ++logListSeqRef.current;
     setLoadingLogs(true);
     try {
       const files = await onListLogFiles();
+      if (!mountedRef.current || logListSeqRef.current !== seq) return;
       setLogFiles(Array.isArray(files) ? files : []);
+    } catch {
+      // ignore list failure
     } finally {
-      setLoadingLogs(false);
+      if (mountedRef.current && logListSeqRef.current === seq) {
+        setLoadingLogs(false);
+      }
     }
   }, [onListLogFiles]);
 
   useEffect(() => {
     if (!onListLogFiles) return undefined;
-    let active = true;
+    const seq = ++logListSeqRef.current;
     setLoadingLogs(true);
     Promise.resolve(onListLogFiles())
       .then((files) => {
-        if (active) setLogFiles(Array.isArray(files) ? files : []);
+        if (mountedRef.current && logListSeqRef.current === seq) {
+          setLogFiles(Array.isArray(files) ? files : []);
+        }
       })
+      .catch(() => {})
       .finally(() => {
-        if (active) setLoadingLogs(false);
+        if (mountedRef.current && logListSeqRef.current === seq) {
+          setLoadingLogs(false);
+        }
       });
     return () => {
-      active = false;
+      logListSeqRef.current += 1;
     };
   }, [onListLogFiles]);
 
@@ -69,10 +89,10 @@ export default function LogHistoryCard({
     setSelectedLog(file);
     try {
       const text = await onReadLogFile(file.path);
-      if (logReadSeqRef.current !== seq) return;
+      if (!mountedRef.current || logReadSeqRef.current !== seq) return;
       setLogContent(text || '（日志文件为空）');
     } catch (err) {
-      if (logReadSeqRef.current !== seq) return;
+      if (!mountedRef.current || logReadSeqRef.current !== seq) return;
       setLogContent(`读取日志失败：${err?.message || String(err)}`);
     }
   };

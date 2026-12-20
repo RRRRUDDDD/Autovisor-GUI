@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AppWindow } from 'lucide-react';
 import Label from '../ui/Label';
 import Select from '../ui/Select';
@@ -15,6 +15,15 @@ export default function WindowBehaviorCard({
 }) {
   const [savingCloseBehavior, setSavingCloseBehavior] = useState(false);
   const [closeBehaviorError, setCloseBehaviorError] = useState('');
+  const mountedRef = useRef(true);
+  const saveSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const autoHideSeconds = Math.max(
     0,
@@ -25,14 +34,18 @@ export default function WindowBehaviorCard({
 
   const handleChangeCloseBehavior = async (nextBehavior) => {
     if (!onChangeCloseBehavior || savingCloseBehavior) return;
+    const seq = ++saveSeqRef.current;
     setSavingCloseBehavior(true);
     setCloseBehaviorError('');
     try {
       await onChangeCloseBehavior(nextBehavior);
     } catch (err) {
+      if (!mountedRef.current || saveSeqRef.current !== seq) return;
       setCloseBehaviorError(err?.message || String(err) || '无法保存关闭方式，请重试');
     } finally {
-      setSavingCloseBehavior(false);
+      if (mountedRef.current && saveSeqRef.current === seq) {
+        setSavingCloseBehavior(false);
+      }
     }
   };
 

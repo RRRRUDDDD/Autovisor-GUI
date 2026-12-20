@@ -53,10 +53,12 @@ export default function StudentLoginForm({
   const [searchNonce, setSearchNonce] = useState(0);
   const [capsLockOn, setCapsLockOn] = useState(false);
   const schoolBoxRef = useRef(null);
+  const schoolOptionsQueryRef = useRef(null);
 
   const tryAutoBindExactSchool = (query, options) => {
     const trimmed = String(query || '').trim();
     if (!trimmed || selectedSchool?.schoolId) return;
+    if (schoolOptionsQueryRef.current !== trimmed) return;
     const exact = options.find((item) => item?.name?.trim() === trimmed);
     if (exact) {
       onSelectSchool(exact);
@@ -64,6 +66,7 @@ export default function StudentLoginForm({
   };
 
   useEffect(() => {
+    if (!schoolDropdownOpen) return undefined;
     const onPointerDown = (e) => {
       if (schoolBoxRef.current && !schoolBoxRef.current.contains(e.target)) {
         setSchoolDropdownOpen(false);
@@ -71,24 +74,27 @@ export default function StudentLoginForm({
     };
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
-  }, []);
+  }, [schoolDropdownOpen]);
 
   useEffect(() => {
     if (!schoolDropdownOpen) return undefined;
     let cancelled = false;
+    const trimmedQuery = schoolQuery.trim();
     setSchoolLoading(true);
     setSchoolFetchError('');
     const timer = setTimeout(async () => {
       try {
-        const list = await tauriApi.searchSchools(schoolQuery.trim(), effectiveProxy);
+        const list = await tauriApi.searchSchools(trimmedQuery, effectiveProxy);
         if (!cancelled && mountedRef.current) {
           const nextList = Array.isArray(list) ? list : [];
+          schoolOptionsQueryRef.current = trimmedQuery;
           setSchoolOptions(nextList);
           setActiveIndex(nextList.length > 0 ? 0 : -1);
           setSchoolFetchError('');
         }
       } catch (err) {
         if (!cancelled && mountedRef.current) {
+          schoolOptionsQueryRef.current = null;
           setSchoolOptions([]);
           setActiveIndex(-1);
           setSchoolFetchError(err?.message || '高校列表加载失败，请检查网络或代理设置');

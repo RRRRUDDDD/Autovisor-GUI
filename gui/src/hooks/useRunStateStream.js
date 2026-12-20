@@ -8,12 +8,7 @@ const selectHasRunHistory = (s) => Boolean(s && s.status !== 'idle');
 const selectShutdownScheduled = (s) => s?.shutdown?.state === 'scheduled';
 const selectShutdownInfo = (s) => s?.shutdown ?? null;
 
-export function useRunStateStream({
-  setRuntime,
-  setAutoRestoreCookie,
-  setStopping,
-  setCancelShutdownError,
-}) {
+export function useRunStateStream({ setRuntime, setAutoRestoreCookie }) {
   const [cookieImportState, setCookieImportState] = useState({
     importing: false,
     error: '',
@@ -43,6 +38,7 @@ export function useRunStateStream({
   const cookieImportAttemptRef = useRef(0);
   const cookieImportHandledKeyRef = useRef('');
   const cookieImportInFlightKeyRef = useRef('');
+  const runtimeInfoSeqRef = useRef(0);
 
   const getCookieImportResultKey = useCallback((nextState) => {
     if (!nextState || nextState.mode !== 'import_cookies' || isActiveRunStatus(nextState.status)) {
@@ -93,12 +89,6 @@ export function useRunStateStream({
         const nextStatus = nextState?.status || 'idle';
         prevRunStatusRef.current = nextStatus;
 
-        if (nextState?.shutdown?.state !== 'scheduled' && !nextState?.shutdownOnComplete) {
-          setCancelShutdownError?.('');
-        }
-        if (!isActiveRunStatus(nextStatus)) {
-          setStopping?.(false);
-        }
         const transitionedToTerminal =
           isActiveRunStatus(prevStatus) && !isActiveRunStatus(nextStatus);
         const cookieResultKey = getCookieImportResultKey(nextState);
@@ -112,11 +102,14 @@ export function useRunStateStream({
           if (isPendingCookieImportResult) {
             cookieImportInFlightKeyRef.current = cookieResultKey;
           }
+          const rtSeq = ++runtimeInfoSeqRef.current;
           tauriApi
             .getRuntimeInfo()
             .then((rt) => {
               if (!active) return;
-              if (rt) setRuntime(rt);
+              if (rt && runtimeInfoSeqRef.current === rtSeq) {
+                setRuntime(rt);
+              }
               if (isPendingCookieImportResult) {
                 finalizeCookieImport(nextState);
               }
@@ -136,7 +129,8 @@ export function useRunStateStream({
       .then((fn) => {
         if (active) unlistenState = fn;
         else fn();
-      });
+      })
+      .catch(() => {});
     tauriApi
       .listenBackendStatus((status) => {
         if (!active || !status) return;
@@ -155,20 +149,14 @@ export function useRunStateStream({
       .then((fn) => {
         if (active) unlistenBackend = fn;
         else fn();
-      });
+      })
+      .catch(() => {});
     return () => {
       active = false;
       unlistenState();
       unlistenBackend();
     };
-  }, [
-    runStateStore,
-    getCookieImportResultKey,
-    finalizeCookieImport,
-    setRuntime,
-    setStopping,
-    setCancelShutdownError,
-  ]);
+  }, [runStateStore, getCookieImportResultKey, finalizeCookieImport, setRuntime]);
 
   return {
     runStateStore,

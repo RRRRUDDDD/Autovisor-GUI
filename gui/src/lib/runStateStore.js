@@ -1,6 +1,7 @@
 import { createContext, useContext, useSyncExternalStore } from 'react';
-import { LOG_LIMIT } from './logPresentation';
+import { getLogMeta, LOG_LIMIT } from './logPresentation';
 
+const EMPTY_LOGS = [];
 const NOOP_SUBSCRIBE = () => () => {};
 const TERMINAL_STATUSES = new Set(['completed', 'time_limit', 'error', 'cancelled']);
 
@@ -79,6 +80,7 @@ export function applyRunStatePayload(prev, payload) {
     for (const entry of incoming) {
       if (entry && typeof entry.seq === 'number' && entry.seq > lastSeq) {
         lastSeq = entry.seq;
+        getLogMeta(entry);
         toAppend.push(entry);
       }
     }
@@ -162,6 +164,11 @@ export function applyRunStatePayload(prev, payload) {
   if (isStaleSnapshot(prev, payload)) {
     return prev;
   }
+  if (Array.isArray(payload.logs)) {
+    for (const entry of payload.logs) {
+      getLogMeta(entry);
+    }
+  }
   const nextShutdown = sameShutdown(prev?.shutdown ?? null, payload.shutdown ?? null)
     ? (prev?.shutdown ?? null)
     : (payload.shutdown ?? null);
@@ -177,8 +184,19 @@ export function applyRunStatePayload(prev, payload) {
   };
 }
 
+function extractMetaSlice(state) {
+  if (!state || typeof state !== 'object') return null;
+  const { logs, ...rest } = state;
+  return {
+    ...rest,
+    hasLogs: Array.isArray(logs) && logs.length > 0,
+  };
+}
+
 export function createRunStateStore(initialState = null) {
   let state = initialState;
+  let metaState = extractMetaSlice(initialState);
+  let logsSlice = Array.isArray(initialState?.logs) ? initialState.logs : EMPTY_LOGS;
   const listeners = new Set();
 
   const notify = () => {
@@ -189,6 +207,8 @@ export function createRunStateStore(initialState = null) {
 
   return {
     getSnapshot: () => state,
+    getMetaSnapshot: () => metaState,
+    getLogsSnapshot: () => logsSlice,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {
@@ -196,15 +216,39 @@ export function createRunStateStore(initialState = null) {
       };
     },
     applyPayload: (payload) => {
+      const prev = state;
       const next = applyRunStatePayload(state, payload);
       if (next !== state) {
         state = next;
+        logsSlice = Array.isArray(next?.logs) ? next.logs : EMPTY_LOGS;
+        // 日志增量未改变非日志元状态（runId / status / logsTruncated / hasLogs）时保持 metaState 引用不变
+        if (payload && typeof payload === 'object' && payload.__delta === 'log' && metaState) {
+          const nextHasLogs = logsSlice.length > 0;
+          const nextRunId = next?.runId;
+          const nextTruncated = Boolean(next?.logsTruncated);
+          const prevHasLogs = Boolean(metaState.hasLogs);
+          const prevTruncated = Boolean(metaState.logsTruncated);
+          if (
+            prev !== null &&
+            nextHasLogs === prevHasLogs &&
+            nextRunId === metaState.runId &&
+            nextTruncated === prevTruncated
+          ) {
+            // 保持 metaState 引用不变，避免 ProgressView 随每批日志重渲染
+          } else {
+            metaState = extractMetaSlice(next);
+          }
+        } else {
+          metaState = extractMetaSlice(next);
+        }
         notify();
       }
       return state;
     },
     reset: (nextState = null) => {
       state = nextState;
+      metaState = extractMetaSlice(nextState);
+      logsSlice = Array.isArray(nextState?.logs) ? nextState.logs : EMPTY_LOGS;
       notify();
     },
   };
@@ -226,4 +270,20 @@ export function useRunStateSelector(selector) {
 
 export function useRunState() {
   return useRunStateSelector((s) => s);
+}
+
+export function useRunStateMeta() {
+  const store = useContext(RunStateContext);
+  return useSyncExternalStore(
+    store ? store.subscribe : NOOP_SUBSCRIBE,
+    () => (store ? store.getMetaSnapshot() : null)
+  );
+}
+
+export function useRunLogs() {
+  const store = useContext(RunStateContext);
+  return useSyncExternalStore(
+    store ? store.subscribe : NOOP_SUBSCRIBE,
+    () => (store ? store.getLogsSnapshot() : EMPTY_LOGS)
+  );
 }

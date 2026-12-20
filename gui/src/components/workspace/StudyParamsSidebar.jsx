@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { memo, useCallback, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -41,7 +41,7 @@ const STUDY_MODES = [
   },
 ];
 
-export default function StudyParamsSidebar({
+const StudyParamsSidebar = memo(function StudyParamsSidebar({
   config,
   enabledCount,
   proxyValid,
@@ -397,4 +397,6 @@ export default function StudyParamsSidebar({
       </div>
     </aside>
   );
-}
+});
+
+export default StudyParamsSidebar;

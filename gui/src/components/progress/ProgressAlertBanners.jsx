@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   AlertCircle,
   ChevronDown,
@@ -13,7 +13,7 @@ import {
 import Button from '../ui/Button';
 import { ScheduledShutdownBanner } from '../ShutdownBanner';
 
-export default function ProgressAlertBanners({
+const ProgressAlertBanners = memo(function ProgressAlertBanners({
   status,
   running,
   runState,
@@ -237,4 +237,6 @@ export default function ProgressAlertBanners({
       )}
     </>
   );
-}
+});
+
+export default ProgressAlertBanners;

@@ -14,6 +14,8 @@ export function useTaskControl({
   setSaveStatus,
   setView,
   setActiveTab,
+  mountedRef,
+  sessionEpochRef,
 }) {
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -135,16 +137,21 @@ export function useTaskControl({
 
   const handleLogout = useCallback(async () => {
     if (loggingOut) return;
+    if (sessionEpochRef) sessionEpochRef.current += 1;
     setLoggingOut(true);
     setStartError('');
     try {
       await persistConfigNow();
+      if (mountedRef?.current === false) return;
       if (isActiveRunStatus(runStateStore.getSnapshot()?.status)) {
         const stopped = await tauriApi.stopAutovisor();
+        if (mountedRef?.current === false) return;
         runStateStore.applyPayload(stopped);
         prevRunStatusRef.current = stopped?.status || 'idle';
       }
       const rt = await tauriApi.logoutZhs();
+      if (mountedRef?.current === false) return;
+      if (sessionEpochRef) sessionEpochRef.current += 1;
       setRuntime(rt);
       setSession(null);
       setAutoRestoreCookie(false);
@@ -152,12 +159,17 @@ export function useTaskControl({
       setSaveStatus(null);
       setView('login');
     } catch (err) {
+      if (mountedRef?.current === false) return;
       setStartError(err?.message || String(err) || '退出登录失败');
     } finally {
-      setLoggingOut(false);
+      if (mountedRef?.current !== false) {
+        setLoggingOut(false);
+      }
     }
   }, [
     loggingOut,
+    mountedRef,
+    sessionEpochRef,
     persistConfigNow,
     runStateStore,
     prevRunStatusRef,

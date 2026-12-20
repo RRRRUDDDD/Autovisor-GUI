@@ -1,5 +1,7 @@
 export const LOG_LIMIT = 800;
 
+const LOG_META_CACHE = new WeakMap();
+
 export function logLevel(raw) {
   const value = String(raw || 'info').toLowerCase();
   if (value === 'error' || value === 'err') return 'error';
@@ -19,19 +21,37 @@ export function logTime(timestamp) {
   return date.toTimeString().slice(0, 8);
 }
 
+/**
+ * 为单条日志对象惰性预计算并缓存展示元数据，避免 800 行日志每次过滤/渲染重复解析时间戳与大小写。
+ */
+export function getLogMeta(entry) {
+  if (!entry || typeof entry !== 'object') {
+    return { normalizedLevel: 'info', formattedTime: '--:--:--', messageLower: '' };
+  }
+  let meta = LOG_META_CACHE.get(entry);
+  if (!meta) {
+    meta = {
+      normalizedLevel: logLevel(entry.level),
+      formattedTime: logTime(entry.timestamp),
+      messageLower: String(entry.message || '').toLowerCase(),
+    };
+    LOG_META_CACHE.set(entry, meta);
+  }
+  return meta;
+}
+
+export function matchesLogFilter(meta, levelFilter = 'all', queryLower = '') {
+  const lv = meta.normalizedLevel;
+  if (levelFilter === 'info' && lv === 'debug') return false;
+  if (levelFilter === 'errors' && lv !== 'error') return false;
+  if (levelFilter === 'warnings' && lv !== 'error' && lv !== 'warning') return false;
+  if (queryLower && !meta.messageLower.includes(queryLower)) return false;
+  return true;
+}
+
 export function filterLogs(logs, levelFilter = 'all', query = '') {
   const q = String(query || '').trim().toLowerCase();
-  return (logs || []).filter((entry) => {
-    const lv = logLevel(entry.level);
-    if (levelFilter === 'info' && lv === 'debug') return false;
-    if (levelFilter === 'errors' && lv !== 'error') return false;
-    if (levelFilter === 'warnings' && lv !== 'error' && lv !== 'warning') return false;
-    if (q) {
-      const msg = String(entry.message || '').toLowerCase();
-      if (!msg.includes(q)) return false;
-    }
-    return true;
-  });
+  return (logs || []).filter((entry) => matchesLogFilter(getLogMeta(entry), levelFilter, q));
 }
 
 export function redactSensitive(text) {

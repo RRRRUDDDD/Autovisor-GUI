@@ -111,6 +111,7 @@ import { inferLlmProvider, normalizeLlmApiFormat } from './llmProviders';
 
 const URL_PATTERN = /^https:\/\/[-A-Za-z0-9+&@#/%?=~_|!:,.;]+[-A-Za-z0-9+&@#/%=~_|]$/i;
 const PROXY_SCHEMES = new Set(['http:', 'https:', 'socks5:', 'socks5h:']);
+const HTTP_SCHEMES = new Set(['http:', 'https:']);
 
 function parseStrictUrl(raw, allowedSchemes) {
   const trimmed = String(raw || '').trim();
@@ -344,6 +345,25 @@ export function defaultConfig() {
 }
 
 /**
+ * Infer browser driver type ('Edge' | 'Chromium' | 'Chrome') from an executable path.
+ * @param {string | null | undefined} exePath
+ * @param {{ detectedBrowsers?: Array<{ exePath?: string, driver?: string }>, fallback?: string }} [opts]
+ * @returns {string}
+ */
+export function inferBrowserDriver(exePath, { detectedBrowsers = [], fallback = 'Chrome' } = {}) {
+  const trimmed = String(exePath || '').trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  const matched = Array.isArray(detectedBrowsers)
+    ? detectedBrowsers.find((b) => (b?.exePath || '').toLowerCase() === lower)
+    : null;
+  if (matched?.driver) return matched.driver;
+  if (lower.includes('msedge')) return 'Edge';
+  if (lower.includes('chromium') || lower.includes('ms-playwright')) return 'Chromium';
+  return fallback;
+}
+
+/**
  * @param {unknown} raw
  * @returns {boolean}
  */
@@ -364,7 +384,7 @@ export function isValidProxyUrl(raw) {
  * @returns {boolean}
  */
 export function isValidLlmApiBase(raw) {
-  return parseStrictUrl(raw, new Set(['http:', 'https:'])).ok;
+  return parseStrictUrl(raw, HTTP_SCHEMES).ok;
 }
 
 /**
@@ -514,8 +534,8 @@ export function normalizeConfig(raw) {
     : [];
 
   const rawLlm = raw.llm && typeof raw.llm === 'object' ? raw.llm : {};
-  const llmApiBase = String(rawLlm.apiBase ?? rawLlm.api_base ?? '').trim() || 'https://api.deepseek.com';
-  const llmModel = String(rawLlm.model ?? '').trim() || 'deepseek-chat';
+  const llmApiBase = String(rawLlm.apiBase ?? rawLlm.api_base ?? '').trim() || base.llm.apiBase;
+  const llmModel = String(rawLlm.model ?? '').trim() || base.llm.model;
   const rawProvider = String(rawLlm.provider ?? '').trim().toLowerCase();
   const llmApiFormat = normalizeLlmApiFormat(
     rawLlm.apiFormat ?? rawLlm.api_format ?? '',
@@ -528,11 +548,13 @@ export function normalizeConfig(raw) {
     rawLlm.streamIdleTimeout ?? rawLlm.stream_idle_timeout
   );
   const llmStreamTotal =
-    Number.isFinite(llmStreamTimeout) && llmStreamTimeout > 0 ? llmStreamTimeout : 120;
+    Number.isFinite(llmStreamTimeout) && llmStreamTimeout > 0
+      ? llmStreamTimeout
+      : base.llm.streamTimeout;
   const llmStreamIdle =
     Number.isFinite(llmStreamIdleTimeout) && llmStreamIdleTimeout > 0
       ? llmStreamIdleTimeout
-      : 30;
+      : base.llm.streamIdleTimeout;
   const rawBankScopes =
     'questionBankScopes' in rawLlm
       ? rawLlm.questionBankScopes
@@ -555,7 +577,7 @@ export function normalizeConfig(raw) {
     ).trim(),
     questionBankUrl:
       String(rawLlm.questionBankUrl ?? rawLlm.question_bank_url ?? '').trim() ||
-      'https://tk.enncy.cn/query',
+      base.llm.questionBankUrl,
     questionBankScopes: normalizeQuestionBankScopes(rawBankScopes),
     questionBankMode: normalizeQuestionBankMode(
       rawLlm.questionBankMode ?? rawLlm.question_bank_mode
@@ -572,7 +594,7 @@ export function normalizeConfig(raw) {
       ? rawLoginMode
       : normalizedStudentId && normalizedSchoolName && !normalizedUsername.trim()
         ? 'student'
-        : 'phone';
+        : base.loginMode;
 
   return {
     loginMode,
@@ -585,82 +607,108 @@ export function normalizeConfig(raw) {
     qrTerminal: Boolean(raw.qrTerminal),
     qrUnicode: Boolean(raw.qrUnicode),
     qrSaveDir: String(raw.qrSaveDir ?? '').trim(),
-    driver: ['Edge', 'Chrome', 'Chromium'].includes(raw.driver) ? raw.driver : 'Edge',
+    driver: ['Edge', 'Chrome', 'Chromium'].includes(raw.driver) ? raw.driver : base.driver,
     exePath: String(raw.exePath ?? ''),
     proxy: String(raw.proxy ?? '').trim(),
     attachExistingChrome: Boolean(raw.attachExistingChrome),
-    cdpUrl: String(raw.cdpUrl ?? 'http://127.0.0.1:9222') || 'http://127.0.0.1:9222',
-    enableAutoCaptcha: raw.enableAutoCaptcha !== undefined ? Boolean(raw.enableAutoCaptcha) : true,
-    enableHideWindow: raw.enableHideWindow !== undefined ? Boolean(raw.enableHideWindow) : true,
+    cdpUrl: String(raw.cdpUrl ?? base.cdpUrl) || base.cdpUrl,
+    enableAutoCaptcha:
+      raw.enableAutoCaptcha !== undefined ? Boolean(raw.enableAutoCaptcha) : base.enableAutoCaptcha,
+    enableHideWindow:
+      raw.enableHideWindow !== undefined ? Boolean(raw.enableHideWindow) : base.enableHideWindow,
     autoHideOnBlurSeconds:
       raw.autoHideOnBlurSeconds !== undefined
         ? Math.max(0, Math.min(3600, Number(raw.autoHideOnBlurSeconds) || 0))
-        : 0,
+        : base.autoHideOnBlurSeconds,
     fullResourceRecheck:
-      raw.fullResourceRecheck !== undefined ? Boolean(raw.fullResourceRecheck) : true,
+      raw.fullResourceRecheck !== undefined
+        ? Boolean(raw.fullResourceRecheck)
+        : base.fullResourceRecheck,
     shutdownOnComplete: Boolean(raw.shutdownOnComplete),
     enableDebugLog: Boolean(raw.enableDebugLog),
     notificationProvider:
       raw.notificationProvider !== undefined
         ? normalizeNotificationProvider(raw.notificationProvider)
-        : 'Windows',
+        : base.notificationProvider,
     notificationUrl: String(raw.notificationUrl ?? '').trim(),
     notificationTgChatId: String(raw.notificationTgChatId ?? '').trim(),
-    notifyOnVerify: raw.notifyOnVerify !== undefined ? Boolean(raw.notifyOnVerify) : true,
-    notifyOnFinish: raw.notifyOnFinish !== undefined ? Boolean(raw.notifyOnFinish) : true,
-    notifyOnError: raw.notifyOnError !== undefined ? Boolean(raw.notifyOnError) : true,
-    limitMaxTime: Number.isFinite(limitMaxTime) && limitMaxTime >= 0 ? limitMaxTime : 0,
-    limitSpeed: Number.isFinite(speed) ? Math.min(1.8, Math.max(0.5, Number(speed.toFixed(1)))) : 1.0,
-    soundOff: raw.soundOff !== undefined ? Boolean(raw.soundOff) : true,
+    notifyOnVerify:
+      raw.notifyOnVerify !== undefined ? Boolean(raw.notifyOnVerify) : base.notifyOnVerify,
+    notifyOnFinish:
+      raw.notifyOnFinish !== undefined ? Boolean(raw.notifyOnFinish) : base.notifyOnFinish,
+    notifyOnError:
+      raw.notifyOnError !== undefined ? Boolean(raw.notifyOnError) : base.notifyOnError,
+    limitMaxTime:
+      Number.isFinite(limitMaxTime) && limitMaxTime >= 0 ? limitMaxTime : base.limitMaxTime,
+    limitSpeed: Number.isFinite(speed)
+      ? Math.min(1.8, Math.max(0.5, Number(speed.toFixed(1))))
+      : base.limitSpeed,
+    soundOff: raw.soundOff !== undefined ? Boolean(raw.soundOff) : base.soundOff,
     reviewMode: Boolean(raw.reviewMode),
     quizOnlyMode: Boolean(raw.quizOnlyMode),
-    enableExamApi: raw.enableExamApi !== undefined ? Boolean(raw.enableExamApi) : true,
+    enableExamApi:
+      raw.enableExamApi !== undefined ? Boolean(raw.enableExamApi) : base.enableExamApi,
     enableReviewExamApi: Boolean(raw.enableReviewExamApi),
-    enableZhidaoQuiz: raw.enableZhidaoQuiz !== undefined ? Boolean(raw.enableZhidaoQuiz) : true,
-    enableMastery: raw.enableMastery !== undefined ? Boolean(raw.enableMastery) : true,
+    enableZhidaoQuiz:
+      raw.enableZhidaoQuiz !== undefined ? Boolean(raw.enableZhidaoQuiz) : base.enableZhidaoQuiz,
+    enableMastery:
+      raw.enableMastery !== undefined ? Boolean(raw.enableMastery) : base.enableMastery,
     skipAiFreeExam:
       raw.skipAiFreeExam !== undefined
         ? Boolean(raw.skipAiFreeExam)
         : raw.skip_ai_free_exam !== undefined
           ? Boolean(raw.skip_ai_free_exam)
-          : true,
-    masteryTarget: Number.isFinite(masteryTarget) && masteryTarget > 0
-      ? Math.min(100, Math.max(1, Math.round(masteryTarget)))
-      : 100,
+          : base.skipAiFreeExam,
+    masteryTarget:
+      Number.isFinite(masteryTarget) && masteryTarget > 0
+        ? Math.min(100, Math.max(1, Math.round(masteryTarget)))
+        : base.masteryTarget,
     enablePptReference:
-      raw.enablePptReference !== undefined ? Boolean(raw.enablePptReference) : true,
+      raw.enablePptReference !== undefined
+        ? Boolean(raw.enablePptReference)
+        : base.enablePptReference,
     enablePopupIntercept:
-      raw.enablePopupIntercept !== undefined ? Boolean(raw.enablePopupIntercept) : true,
+      raw.enablePopupIntercept !== undefined
+        ? Boolean(raw.enablePopupIntercept)
+        : base.enablePopupIntercept,
     enableHomeworkApi:
-      raw.enableHomeworkApi !== undefined ? Boolean(raw.enableHomeworkApi) : true,
-    homeworkThreshold:
-      Number.isFinite(homeworkThreshold)
-        ? Math.min(100, Math.max(0, Math.round(homeworkThreshold)))
-        : 100,
+      raw.enableHomeworkApi !== undefined
+        ? Boolean(raw.enableHomeworkApi)
+        : base.enableHomeworkApi,
+    homeworkThreshold: Number.isFinite(homeworkThreshold)
+      ? Math.min(100, Math.max(0, Math.round(homeworkThreshold)))
+      : base.homeworkThreshold,
     homeworkMaxRedo:
       Number.isFinite(homeworkMaxRedo) && homeworkMaxRedo >= 0
         ? Math.max(0, Math.round(homeworkMaxRedo))
-        : 3,
+        : base.homeworkMaxRedo,
     enableFormalExamApi:
-      raw.enableFormalExamApi !== undefined ? Boolean(raw.enableFormalExamApi) : true,
+      raw.enableFormalExamApi !== undefined
+        ? Boolean(raw.enableFormalExamApi)
+        : base.enableFormalExamApi,
     forceRedoAnswered: Boolean(raw.forceRedoAnswered),
     logMaxSizeMb:
-      Number.isFinite(logMaxSizeMb) && logMaxSizeMb > 0 ? Math.round(logMaxSizeMb) : 10,
+      Number.isFinite(logMaxSizeMb) && logMaxSizeMb > 0
+        ? Math.round(logMaxSizeMb)
+        : base.logMaxSizeMb,
     logRetentionDays:
       Number.isFinite(logRetentionDays) && logRetentionDays >= 0
         ? Math.round(logRetentionDays)
-        : 14,
+        : base.logRetentionDays,
     logMaxFiles:
-      Number.isFinite(logMaxFiles) && logMaxFiles > 0 ? Math.round(logMaxFiles) : 200,
+      Number.isFinite(logMaxFiles) && logMaxFiles > 0
+        ? Math.round(logMaxFiles)
+        : base.logMaxFiles,
     logCompressAfterDays:
       Number.isFinite(logCompressAfterDays) && logCompressAfterDays >= 0
         ? Math.round(logCompressAfterDays)
-        : 3,
+        : base.logCompressAfterDays,
     llm,
     courses,
-    mirrors: raw.mirrors && typeof raw.mirrors === 'object' && Object.keys(raw.mirrors).length > 0
-      ? raw.mirrors
-      : base.mirrors,
+    mirrors:
+      raw.mirrors && typeof raw.mirrors === 'object' && Object.keys(raw.mirrors).length > 0
+        ? raw.mirrors
+        : base.mirrors,
   };
 }
 

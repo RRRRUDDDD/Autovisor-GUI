@@ -11,7 +11,9 @@ import {
 const AUTO_SAVE_DELAY_MS = 250;
 
 export function useAutoSaveConfig({ mountedRef }) {
-  const [config, setConfig] = useState(defaultConfig);
+  const [config, setConfigState] = useState(defaultConfig);
+  const [editRev, setEditRev] = useState(0);
+  const [savedRev, setSavedRev] = useState(0);
   const [savedSnapshot, setSavedSnapshot] = useState(null);
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState(null);
@@ -19,8 +21,12 @@ export function useAutoSaveConfig({ mountedRef }) {
 
   const latestConfigRef = useRef(config);
   latestConfigRef.current = config;
+  const editRevRef = useRef(editRev);
+  editRevRef.current = editRev;
   const savedSnapshotRef = useRef(savedSnapshot);
   savedSnapshotRef.current = savedSnapshot;
+  const settingsFieldsValidRef = useRef(settingsFieldsValid);
+  settingsFieldsValidRef.current = settingsFieldsValid;
   const autoSaveTimerRef = useRef(null);
   const savePromiseRef = useRef(null);
 
@@ -33,6 +39,17 @@ export function useAutoSaveConfig({ mountedRef }) {
     };
   }, []);
 
+  const setConfig = useCallback((updater) => {
+    const nextRev = editRevRef.current + 1;
+    editRevRef.current = nextRev;
+    setEditRev(nextRev);
+    setConfigState((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      latestConfigRef.current = next;
+      return next;
+    });
+  }, []);
+
   const applyBackendConfig = useCallback((nextConfig) => {
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
@@ -40,17 +57,22 @@ export function useAutoSaveConfig({ mountedRef }) {
     }
     const normalized = normalizeConfig(nextConfig);
     const snap = configSnapshot(normalized);
+    const nextRev = editRevRef.current + 1;
+    editRevRef.current = nextRev;
     latestConfigRef.current = normalized;
     savedSnapshotRef.current = snap;
-    setConfig(normalized);
+    setConfigState(normalized);
+    setEditRev(nextRev);
+    setSavedRev(nextRev);
     setSavedSnapshot(snap);
     return normalized;
   }, []);
 
-  const currentSnapshot = useMemo(() => configSnapshot(config), [config]);
-  const dirty = savedSnapshot !== null && currentSnapshot !== savedSnapshot;
+  const dirty = savedSnapshot !== null && editRev !== savedRev;
   const visibleSaveStatus =
-    saveStatus && saveStatus.snapshot === currentSnapshot ? saveStatus : null;
+    saveStatus && saveStatus.rev === editRev ? saveStatus : null;
+  const saveFailedForCurrentRev =
+    saveStatus?.type === 'error' && saveStatus.rev === editRev;
   const configValidForSave = useMemo(
     () =>
       settingsFieldsValid &&
@@ -77,14 +99,22 @@ export function useAutoSaveConfig({ mountedRef }) {
       const runLoop = async () => {
         let forceFirst = force;
         while (mountedRef.current) {
+          const revAtStart = editRevRef.current;
           const target = latestConfigRef.current;
           const normalized = normalizeConfig(target);
           const snap = configSnapshot(normalized);
 
           if (!forceFirst && savedSnapshotRef.current === snap) {
+            if (mountedRef.current) {
+              setSavedRev(revAtStart);
+            }
             return true;
           }
-          if (!isValidProxyUrl(target.proxy) || !isValidLlmApiBase(target.llm?.apiBase)) {
+          if (
+            !settingsFieldsValidRef.current ||
+            !isValidProxyUrl(target.proxy) ||
+            !isValidLlmApiBase(target.llm?.apiBase)
+          ) {
             return false;
           }
 
@@ -96,8 +126,18 @@ export function useAutoSaveConfig({ mountedRef }) {
             if (!mountedRef.current) return true;
             savedSnapshotRef.current = snap;
             setSavedSnapshot(snap);
-            setSaveStatus({ type: 'success', message: '配置已自动保存', snapshot: snap });
+            setSavedRev(revAtStart);
+            setSaveStatus({ type: 'success', message: '配置已自动保存', rev: revAtStart });
+            if (editRevRef.current === revAtStart) {
+              return true;
+            }
             if (configSnapshot(latestConfigRef.current) === snap) {
+              setSavedRev(editRevRef.current);
+              setSaveStatus({
+                type: 'success',
+                message: '配置已自动保存',
+                rev: editRevRef.current,
+              });
               return true;
             }
           } catch (err) {
@@ -105,7 +145,7 @@ export function useAutoSaveConfig({ mountedRef }) {
             setSaveStatus({
               type: 'error',
               message: err?.message || String(err) || '自动保存配置失败，请检查文件权限',
-              snapshot: snap,
+              rev: revAtStart,
             });
             return false;
           } finally {
@@ -140,10 +180,7 @@ export function useAutoSaveConfig({ mountedRef }) {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
-    if (savedSnapshot === null || currentSnapshot === savedSnapshot || !configValidForSave) {
-      return undefined;
-    }
-    if (saveStatus?.type === 'error' && saveStatus.snapshot === currentSnapshot) {
+    if (!dirty || !configValidForSave || saveFailedForCurrentRev) {
       return undefined;
     }
     autoSaveTimerRef.current = setTimeout(() => {
@@ -156,7 +193,7 @@ export function useAutoSaveConfig({ mountedRef }) {
         autoSaveTimerRef.current = null;
       }
     };
-  }, [currentSnapshot, savedSnapshot, configValidForSave, saveStatus, persistConfigNow]);
+  }, [editRev, dirty, configValidForSave, saveFailedForCurrentRev, persistConfigNow]);
 
   return {
     config,

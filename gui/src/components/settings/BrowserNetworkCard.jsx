@@ -4,6 +4,7 @@ import Input from '../ui/Input';
 import Label from '../ui/Label';
 import Select from '../ui/Select';
 import Switch from '../ui/Switch';
+import { inferBrowserDriver } from '../../lib/configModel';
 
 export default function BrowserNetworkCard({
   config,
@@ -37,19 +38,7 @@ export default function BrowserNetworkCard({
       patch.exePath = matched ? matched.exePath : '';
     } else {
       const curExe = (config.exePath || '').trim();
-      const curLower = curExe.toLowerCase();
-      const curMatched = detectedBrowsers.find(
-        (b) => (b.exePath || '').toLowerCase() === curLower
-      );
-      const curInferred = curMatched
-        ? curMatched.driver
-        : curLower.includes('msedge')
-          ? 'Edge'
-          : curLower.includes('chromium') || curLower.includes('ms-playwright')
-            ? 'Chromium'
-            : curExe
-              ? 'Chrome'
-              : '';
+      const curInferred = inferBrowserDriver(curExe, { detectedBrowsers });
       if (!curExe || (curInferred || '').toLowerCase() !== nextDriver.toLowerCase()) {
         const matched = detectedBrowsers.find(
           (b) => (b.driver || '').toLowerCase() === nextDriver.toLowerCase()

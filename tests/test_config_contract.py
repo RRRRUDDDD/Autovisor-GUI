@@ -364,18 +364,18 @@ class VersionContractTests(unittest.TestCase):
             "Rust backend_version fallback drifted from modules/version.py:__version__",
         )
 
-        tauri_api_js = (GUI_DIR / "src" / "lib" / "tauriApi.js").read_text(encoding="utf-8")
-        mock_runtime_block = _extract_js_object_literal(tauri_api_js, r"runtime\s*:\s*\{")
+        tauri_mock_js = (GUI_DIR / "src" / "lib" / "tauriMock.js").read_text(encoding="utf-8")
+        mock_runtime_block = _extract_js_object_literal(tauri_mock_js, r"runtime\s*:\s*\{")
         mock_runtime = _parse_top_level_js_object(mock_runtime_block)
         self.assertEqual(
             _parse_js_scalar(mock_runtime["version"]),
             py_gui_ver,
-            "gui/src/lib/tauriApi.js mock runtime.version drifted",
+            "gui/src/lib/tauriMock.js mock runtime.version drifted",
         )
         self.assertEqual(
             _parse_js_scalar(mock_runtime["backendVersion"]),
             py_full_ver,
-            "gui/src/lib/tauriApi.js mock runtime.backendVersion drifted",
+            "gui/src/lib/tauriMock.js mock runtime.backendVersion drifted",
         )
 
 
@@ -657,8 +657,8 @@ class BackendWireContractTests(unittest.TestCase):
 
     def test_run_state_keys_stay_consistent_between_python_and_js_mock(self):
         py_state = default_run_state()
-        tauri_api_js = (GUI_DIR / "src" / "lib" / "tauriApi.js").read_text(encoding="utf-8")
-        mock_run_state_block = _extract_js_object_literal(tauri_api_js, r"runState\s*:\s*\{")
+        tauri_mock_js = (GUI_DIR / "src" / "lib" / "tauriMock.js").read_text(encoding="utf-8")
+        mock_run_state_block = _extract_js_object_literal(tauri_mock_js, r"runState\s*:\s*\{")
         js_run_state_keys = set(_parse_top_level_js_object(mock_run_state_block).keys())
         # JS mockState.runState 覆盖的所有键必须是 Python RunState 的合法字段
         unknown_in_py = js_run_state_keys - set(py_state.keys())

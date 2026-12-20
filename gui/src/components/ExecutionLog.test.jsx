@@ -63,4 +63,30 @@ describe('ExecutionLog', () => {
     fireEvent.click(screen.getByRole('button', { name: /复制当前结果/ }));
     expect(await screen.findByText(/请手动复制下方文本/)).toBeTruthy();
   });
+
+  it('virtualizes large log lists to keep DOM bounded while copying all matching rows', async () => {
+    const manyLogs = Array.from({ length: 800 }, (_, i) => ({
+      seq: i + 1,
+      timestamp: 1700000000 + i,
+      level: i % 10 === 0 ? 'warning' : 'info',
+      message: `日志行 #${i + 1}`,
+    }));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const { container } = render(<ExecutionLog logs={manyLogs} />);
+    expect(screen.getByText('匹配 800 / 800 条')).toBeTruthy();
+    const renderedRows = container.querySelectorAll('[data-log-row="true"]');
+    expect(renderedRows.length).toBeGreaterThan(0);
+    expect(renderedRows.length).toBeLessThan(100);
+    // Tail log should be visible when following=true
+    expect(screen.getByText('日志行 #800')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /复制当前结果/ }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0][0].split('\n')).toHaveLength(800);
+  });
 });

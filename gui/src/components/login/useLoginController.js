@@ -90,7 +90,8 @@ export function useLoginController({
       .then((fn) => {
         if (active) unlisten = fn;
         else fn();
-      });
+      })
+      .catch(() => {});
     return () => {
       active = false;
       unlisten();

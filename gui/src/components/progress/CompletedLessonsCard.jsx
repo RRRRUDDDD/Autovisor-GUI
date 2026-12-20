@@ -1,6 +1,7 @@
+import { memo } from 'react';
 import { BookCheck, CheckCircle2 } from 'lucide-react';
 
-export default function CompletedLessonsCard({ completedLessons }) {
+const CompletedLessonsCard = memo(function CompletedLessonsCard({ completedLessons }) {
   if (!completedLessons?.length) return null;
 
   return (
@@ -30,4 +31,6 @@ export default function CompletedLessonsCard({ completedLessons }) {
       </ul>
     </section>
   );
-}
+});
+
+export default CompletedLessonsCard;

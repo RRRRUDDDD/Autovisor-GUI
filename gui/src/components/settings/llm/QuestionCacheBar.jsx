@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Download, RefreshCw, Trash2 } from 'lucide-react';
 import Button from '../../ui/Button';
 
@@ -11,36 +11,52 @@ export default function QuestionCacheBar({
   const [cacheBusy, setCacheBusy] = useState(false);
   const [cacheResult, setCacheResult] = useState(null);
   const [confirmClearCache, setConfirmClearCache] = useState(false);
+  const mountedRef = useRef(true);
+  const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const handleExportCache = async () => {
     if (!onExportQuestionCache) return;
+    const seq = ++reqSeqRef.current;
     setCacheBusy(true);
     setConfirmClearCache(false);
     setCacheResult(null);
     try {
       const path = await onExportQuestionCache();
+      if (!mountedRef.current || reqSeqRef.current !== seq) return;
       setCacheResult(
         path
           ? { type: 'success', message: `题库缓存已导出到 ${path}` }
           : { type: 'info', message: '已取消导出' }
       );
     } catch (err) {
+      if (!mountedRef.current || reqSeqRef.current !== seq) return;
       setCacheResult({
         type: 'error',
         message: err?.message || String(err) || '导出题库缓存失败',
       });
     } finally {
-      setCacheBusy(false);
+      if (mountedRef.current && reqSeqRef.current === seq) {
+        setCacheBusy(false);
+      }
     }
   };
 
   const handleImportCache = async () => {
     if (!onImportQuestionCache) return;
+    const seq = ++reqSeqRef.current;
     setCacheBusy(true);
     setConfirmClearCache(false);
     setCacheResult(null);
     try {
       const result = await onImportQuestionCache();
+      if (!mountedRef.current || reqSeqRef.current !== seq) return;
       if (!result) {
         setCacheResult({ type: 'info', message: '已取消导入' });
       } else {
@@ -56,22 +72,27 @@ export default function QuestionCacheBar({
         });
       }
     } catch (err) {
+      if (!mountedRef.current || reqSeqRef.current !== seq) return;
       setCacheResult({
         type: 'error',
         message: err?.message || String(err) || '导入题库缓存失败',
       });
     } finally {
-      setCacheBusy(false);
+      if (mountedRef.current && reqSeqRef.current === seq) {
+        setCacheBusy(false);
+      }
     }
   };
 
   const handleClearCache = async () => {
     if (!onClearQuestionCache) return;
+    const seq = ++reqSeqRef.current;
     setCacheBusy(true);
     setConfirmClearCache(false);
     setCacheResult(null);
     try {
       const result = await onClearQuestionCache();
+      if (!mountedRef.current || reqSeqRef.current !== seq) return;
       const zhidao = Number(result?.zhidao_questions || 0);
       const ai = Number(result?.ai_questions || 0);
       const jsonFiles = Number(result?.json_files || 0);
@@ -86,12 +107,15 @@ export default function QuestionCacheBar({
           : { type: 'info', message: '题库缓存已为空，无需清理' }
       );
     } catch (err) {
+      if (!mountedRef.current || reqSeqRef.current !== seq) return;
       setCacheResult({
         type: 'error',
         message: err?.message || String(err) || '清理题库缓存失败',
       });
     } finally {
-      setCacheBusy(false);
+      if (mountedRef.current && reqSeqRef.current === seq) {
+        setCacheBusy(false);
+      }
     }
   };
 

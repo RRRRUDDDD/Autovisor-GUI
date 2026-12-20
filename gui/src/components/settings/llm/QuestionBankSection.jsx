@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Loader2, PlugZap } from 'lucide-react';
 import Button from '../../ui/Button';
 import Input from '../../ui/Input';
@@ -22,6 +22,15 @@ export default function QuestionBankSection({
 }) {
   const [testingBank, setTestingBank] = useState(false);
   const [bankResult, setBankResult] = useState(null);
+  const mountedRef = useRef(true);
+  const bankReqSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const toggleBankScope = (scopeValue) => {
     const next = activeBankScopes.includes(scopeValue)
@@ -32,6 +41,7 @@ export default function QuestionBankSection({
 
   const handleTestQuestionBank = async () => {
     if (!onTestQuestionBank) return;
+    const seq = ++bankReqSeqRef.current;
     setTestingBank(true);
     setBankResult(null);
     try {
@@ -40,14 +50,18 @@ export default function QuestionBankSection({
         url: llm.questionBankUrl || '',
         proxy: proxy || '',
       });
+      if (!mountedRef.current || bankReqSeqRef.current !== seq) return;
       setBankResult({ type: 'success', message: message || '题库连接正常' });
     } catch (err) {
+      if (!mountedRef.current || bankReqSeqRef.current !== seq) return;
       setBankResult({
         type: 'error',
         message: err?.message || String(err) || '题库连通性测试失败',
       });
     } finally {
-      setTestingBank(false);
+      if (mountedRef.current && bankReqSeqRef.current === seq) {
+        setTestingBank(false);
+      }
     }
   };
 

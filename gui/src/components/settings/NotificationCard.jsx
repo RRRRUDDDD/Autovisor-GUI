@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, Loader2, Send } from 'lucide-react';
 import Button from '../ui/Button';
 import Input from '../ui/Input';
@@ -16,6 +16,15 @@ export default function NotificationCard({
 }) {
   const [testingNotify, setTestingNotify] = useState(false);
   const [notifyResult, setNotifyResult] = useState(null);
+  const mountedRef = useRef(true);
+  const notifySeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const notifyProvider = config.notificationProvider || '';
   const notifyProviderMeta = useMemo(
@@ -28,6 +37,7 @@ export default function NotificationCard({
 
   const handleTestNotification = async () => {
     if (!onTestNotification) return;
+    const seq = ++notifySeqRef.current;
     setTestingNotify(true);
     setNotifyResult(null);
     try {
@@ -37,14 +47,18 @@ export default function NotificationCard({
         tgChatId: config.notificationTgChatId || '',
         proxy: config.proxy || '',
       });
+      if (!mountedRef.current || notifySeqRef.current !== seq) return;
       setNotifyResult({ type: 'success', message: message || '测试推送发送成功' });
     } catch (err) {
+      if (!mountedRef.current || notifySeqRef.current !== seq) return;
       setNotifyResult({
         type: 'error',
         message: err?.message || String(err) || '测试推送发送失败',
       });
     } finally {
-      setTestingNotify(false);
+      if (mountedRef.current && notifySeqRef.current === seq) {
+        setTestingNotify(false);
+      }
     }
   };
 

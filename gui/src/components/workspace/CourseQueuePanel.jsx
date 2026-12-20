@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
@@ -21,7 +21,7 @@ import { masteryRecordFor, resolveCourseBadges } from '../../lib/courseMastery';
 import InfoHint from '../ui/InfoHint';
 import { tauriApi } from '../../lib/tauriApi';
 
-export default function CourseQueuePanel({
+const CourseQueuePanel = memo(function CourseQueuePanel({
   courses,
   enabledCount,
   refreshingCourses,
@@ -34,8 +34,22 @@ export default function CourseQueuePanel({
   const [query, setQuery] = useState('');
   const [showManualAdd, setShowManualAdd] = useState(false);
   const [masteryPayload, setMasteryPayload] = useState(null);
+  const hasLoadedMasteryRef = useRef(false);
+  const prevTaskRunningRef = useRef(taskRunning);
+  const prevRefreshingRef = useRef(refreshingCourses);
 
   useEffect(() => {
+    const isInitial = !hasLoadedMasteryRef.current;
+    const taskJustFinished = prevTaskRunningRef.current && !taskRunning;
+    const refreshJustFinished = prevRefreshingRef.current && !refreshingCourses;
+    prevTaskRunningRef.current = taskRunning;
+    prevRefreshingRef.current = refreshingCourses;
+
+    if (!isInitial && !taskJustFinished && !refreshJustFinished) {
+      return undefined;
+    }
+    hasLoadedMasteryRef.current = true;
+
     let alive = true;
     tauriApi
       .getCourseMastery()
@@ -439,4 +453,6 @@ export default function CourseQueuePanel({
       )}
     </section>
   );
-}
+});
+
+export default CourseQueuePanel;

@@ -123,10 +123,10 @@ export function useQrLogin({
           if (st === 'expired' || st === 'cancelled') {
             qrSessionIdRef.current = '';
             stopQrPolling();
-            setQrState((prev) => ({ ...prev, status: st }));
+            setQrState((prev) => (prev.status === st ? prev : { ...prev, status: st }));
             return;
           }
-          setQrState((prev) => ({ ...prev, status: st }));
+          setQrState((prev) => (prev.status === st ? prev : { ...prev, status: st }));
           qrPollTimerRef.current = setTimeout(pollOnce, 1500);
         } catch (err) {
           if (

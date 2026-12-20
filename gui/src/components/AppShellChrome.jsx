@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   GraduationCap,
   Github,
@@ -24,7 +25,7 @@ export const APP_NAV_ITEMS = [
   { id: 'settings', label: '系统设置', heading: 'AI 答题、浏览器、推送通知与凭证日志', icon: Settings2 },
 ];
 
-export function AppNavRail({
+export const AppNavRail = memo(function AppNavRail({
   activeTab,
   onSelectTab,
   taskRunning,
@@ -136,9 +137,9 @@ export function AppNavRail({
       </div>
     </aside>
   );
-}
+});
 
-export function AppTopHeader({
+export const AppTopHeader = memo(function AppTopHeader({
   heading,
   taskRunning,
   activeTab,
@@ -186,9 +187,9 @@ export function AppTopHeader({
       </div>
     </header>
   );
-}
+});
 
-export function AppStatusBanners({
+export const AppStatusBanners = memo(function AppStatusBanners({
   loadError,
   onReload,
   runtime,
@@ -276,4 +277,4 @@ export function AppStatusBanners({
       )}
     </>
   );
-}
+});

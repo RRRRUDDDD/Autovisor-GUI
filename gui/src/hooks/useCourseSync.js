@@ -1,6 +1,6 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { tauriApi } from '../lib/tauriApi';
-import { normalizeConfig } from '../lib/configModel';
+import { inferBrowserDriver, normalizeConfig } from '../lib/configModel';
 import { isActiveRunStatus } from './useRunStateStream';
 
 export function useCourseSync({
@@ -21,13 +21,26 @@ export function useCourseSync({
   cookieImportAttemptRef,
   setCookieImportState,
   finalizeCookieImport,
+  mountedRef,
+  sessionEpochRef,
 }) {
   const [refreshingCourses, setRefreshingCourses] = useState(false);
   const [courseSyncNotice, setCourseSyncNotice] = useState(null);
+  const loginSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
 
   const handleLoginSuccess = useCallback(
     async (result) => {
+      const seq = ++loginSeqRef.current;
+      const epoch = sessionEpochRef ? ++sessionEpochRef.current : 0;
       const [rt, cfg] = await Promise.all([tauriApi.getRuntimeInfo(), tauriApi.loadConfig()]);
+      if (
+        mountedRef?.current === false ||
+        loginSeqRef.current !== seq ||
+        (sessionEpochRef && sessionEpochRef.current !== epoch)
+      ) {
+        return;
+      }
       setRuntime(rt);
       const normalized = applyBackendConfig({
         ...cfg,
@@ -44,17 +57,37 @@ export function useCourseSync({
       setActiveTab('study');
       setView('shell');
     },
-    [applyBackendConfig, setActiveTab, setRuntime, setSaveStatus, setSession, setStartError, setView]
+    [
+      applyBackendConfig,
+      mountedRef,
+      sessionEpochRef,
+      setActiveTab,
+      setRuntime,
+      setSaveStatus,
+      setSession,
+      setStartError,
+      setView,
+    ]
   );
 
   const handleRefreshCourses = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
+    const epoch = sessionEpochRef ? sessionEpochRef.current : 0;
+    const isStale = () =>
+      mountedRef?.current === false ||
+      refreshSeqRef.current !== seq ||
+      (sessionEpochRef && sessionEpochRef.current !== epoch);
+
     setRefreshingCourses(true);
     setCourseSyncNotice(null);
     setStartError('');
     try {
       await persistConfigNow();
+      if (isStale()) return;
       const res = await tauriApi.refreshCourses();
+      if (isStale()) return;
       const [rt, cfg] = await Promise.all([tauriApi.getRuntimeInfo(), tauriApi.loadConfig()]);
+      if (isStale()) return;
       setRuntime(rt);
       const normalized = applyBackendConfig({
         ...cfg,
@@ -73,12 +106,23 @@ export function useCourseSync({
             }
       );
     } catch (err) {
+      if (isStale()) return;
       const msg = err?.message || String(err) || '刷新课程失败';
       setCourseSyncNotice({ type: 'error', message: msg });
     } finally {
-      setRefreshingCourses(false);
+      if (mountedRef?.current !== false && refreshSeqRef.current === seq) {
+        setRefreshingCourses(false);
+      }
     }
-  }, [applyBackendConfig, persistConfigNow, setRuntime, setSession, setStartError]);
+  }, [
+    applyBackendConfig,
+    mountedRef,
+    persistConfigNow,
+    sessionEpochRef,
+    setRuntime,
+    setSession,
+    setStartError,
+  ]);
 
   const handleSelectBrowser = useCallback(
     (browser) => {
@@ -113,8 +157,7 @@ export function useCourseSync({
     try {
       const picked = await tauriApi.pickBrowserExe();
       if (picked) {
-        const lower = picked.toLowerCase();
-        const inferredDriver = lower.includes('msedge') ? 'Edge' : 'Chrome';
+        const inferredDriver = inferBrowserDriver(picked);
         setConfig((prev) => ({ ...prev, driver: inferredDriver, exePath: picked }));
       }
     } catch {

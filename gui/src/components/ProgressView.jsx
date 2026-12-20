@@ -9,7 +9,7 @@ import CompletedLessonsCard from './progress/CompletedLessonsCard';
 import { usePlaybackWindowControl } from './progress/usePlaybackWindowControl';
 import { getProgressStatusMeta, resolveCriticalFailure } from './progress/progressMeta';
 import { diagnoseAttention, diagnoseRunError } from '../lib/errorDiagnosis';
-import { useRunState } from '../lib/runStateStore';
+import { useRunStateMeta, useRunStateStore } from '../lib/runStateStore';
 
 const EMPTY_LOGS = [];
 const EMPTY_COMPLETED_LESSONS = [];
@@ -30,8 +30,10 @@ const ProgressView = memo(function ProgressView({
   cancellingShutdown = false,
   cancelShutdownError = '',
 }) {
-  const storeRunState = useRunState();
-  const runState = runStateProp !== undefined ? runStateProp : storeRunState;
+  const store = useRunStateStore();
+  const storeMetaState = useRunStateMeta();
+  const hasExplicitRunState = runStateProp !== undefined;
+  const runState = hasExplicitRunState ? runStateProp : storeMetaState;
   const isWindows = !runtime?.platform || runtime.platform === 'windows';
 
   const status = runState?.status || 'idle';
@@ -42,11 +44,18 @@ const ProgressView = memo(function ProgressView({
   const isReviewMode =
     runState?.mode === 'study' && !isQuizOnlyMode && Boolean(runState?.reviewMode);
   const terminal = ['completed', 'error', 'cancelled', 'stopped', 'time_limit'].includes(status);
-  const logs = runState?.logs || EMPTY_LOGS;
-  const hasLogs = logs.length > 0;
+  const hasLogs = hasExplicitRunState
+    ? Boolean(runStateProp?.logs?.length)
+    : Boolean(runState?.hasLogs);
 
   const { hasCriticalFailure, criticalFailureText } = resolveCriticalFailure(runState);
-  const errorDiagnosis = useMemo(() => diagnoseRunError(runState), [runState]);
+  const errorDiagnosis = useMemo(() => {
+    if (!runState) return null;
+    const fullForDiagnosis = hasExplicitRunState
+      ? runStateProp
+      : store?.getSnapshot() || runState;
+    return diagnoseRunError(fullForDiagnosis);
+  }, [hasExplicitRunState, runStateProp, runState, store]);
   const attentionInfo = useMemo(
     () => (status === 'running' ? diagnoseAttention(runState?.needsAttention) : null),
     [status, runState?.needsAttention]
@@ -149,7 +158,7 @@ const ProgressView = memo(function ProgressView({
           <CompletedLessonsCard completedLessons={completedLessons} />
 
           <ExecutionLog
-            logs={logs}
+            logs={hasExplicitRunState ? runStateProp?.logs || EMPTY_LOGS : undefined}
             truncated={Boolean(runState?.logsTruncated)}
             logFilePath={runState?.logFilePath || ''}
             onOpenLogFile={onOpenPath}

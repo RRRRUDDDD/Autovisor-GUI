@@ -1,3 +1,5 @@
+import { inferBrowserDriver } from '../../lib/configModel';
+
 const MAINLAND_PHONE_RE = /^1[3-9]\d{9}$/;
 const PURE_DIGITS_RE = /^\d+$/;
 const CHINESE_CHAR_RE = /[\u4e00-\u9fa5]/;
@@ -76,7 +78,7 @@ export function resolveActiveBrowser(detectedBrowsers, config) {
     if (matched) return matched;
     const fileName = configuredExe.split(/[\\/]/).pop() || configuredExe;
     const lower = configuredExe.toLowerCase();
-    const inferredDriver = config?.driver || (lower.includes('msedge') ? 'Edge' : 'Chrome');
+    const inferredDriver = config?.driver || inferBrowserDriver(configuredExe);
     const name = lower.includes('msedge')
       ? 'Microsoft Edge（自定义）'
       : lower.includes('chrome')
