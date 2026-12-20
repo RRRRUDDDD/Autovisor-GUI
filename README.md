@@ -34,6 +34,7 @@
 - [本地开发](#本地开发)
 - [命令行模式](#命令行模式)
 - [常见问题](#常见问题)
+- [贡献者](#贡献者)
 - [致谢](#致谢)
 - [许可证与声明](#许可证与声明)
 
@@ -390,6 +391,14 @@ macOS / Linux 可分别参考 `config.macos.ini.example`（配合 `run_macos.sh`
 在设置中清除 Cookie 与已保存账密，或直接删除 [数据目录](#数据目录) 后重新启动。
 
 </details>
+
+## 贡献者
+
+感谢所有为本项目做出贡献的开发者！点击头像墙可查看完整贡献统计：
+
+<a href="https://github.com/RRRRUDDDD/Autovisor-GUI/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=RRRRUDDDD/Autovisor-GUI" alt="Autovisor GUI Contributors" />
+</a>
 
 ## 致谢
 
