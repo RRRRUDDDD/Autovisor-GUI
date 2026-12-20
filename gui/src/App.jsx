@@ -15,6 +15,7 @@ import {
 import { tauriApi } from './lib/tauriApi';
 import { useTheme } from './lib/theme';
 import { RunStateContext } from './lib/runStateStore';
+import { clearPreReviewLimit } from './lib/reviewLimitStore';
 import { useAutoSaveConfig } from './hooks/useAutoSaveConfig';
 import { isActiveRunStatus, useRunStateStream } from './hooks/useRunStateStream';
 import { useUpdateChecker } from './hooks/useUpdateChecker';
@@ -69,10 +70,21 @@ export default function App() {
     visibleSaveStatus,
     configValidForSave,
     setSettingsFieldsValid,
-    applyBackendConfig,
+    applyBackendConfig: applyBackendConfigRaw,
     persistConfigNow,
     handleRetrySave,
   } = useAutoSaveConfig({ mountedRef });
+
+  const applyBackendConfig = useCallback(
+    (nextConfig) => {
+      const normalized = applyBackendConfigRaw(nextConfig);
+      if (normalized.quizOnlyMode || !normalized.reviewMode) {
+        clearPreReviewLimit(preReviewLimitRef);
+      }
+      return normalized;
+    },
+    [applyBackendConfigRaw]
+  );
 
   const {
     runStateStore,

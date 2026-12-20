@@ -11,9 +11,14 @@ import Button from '../ui/Button';
 import Label from '../ui/Label';
 import NumberInput from '../ui/NumberInput';
 import Switch from '../ui/Switch';
+import {
+  REVIEW_DEFAULT_MAX_TIME,
+  clearPreReviewLimit,
+  consumePreReviewLimit,
+  savePreReviewLimit,
+} from '../../lib/reviewLimitStore';
 
 const SPEED_PRESETS = [1.0, 1.2, 1.5, 1.8];
-const REVIEW_DEFAULT_MAX_TIME = 30;
 
 const TIME_PRESETS = [
   { label: '不限', value: 0 },
@@ -89,32 +94,32 @@ const StudyParamsSidebar = memo(function StudyParamsSidebar({
     if (modeId === studyMode) return;
 
     if (modeId === 'review') {
-      if (preReviewLimitStore.current === null) {
-        preReviewLimitStore.current = config.limitMaxTime;
-      }
-      updateField({ reviewMode: true, quizOnlyMode: false, limitMaxTime: REVIEW_DEFAULT_MAX_TIME });
-    } else if (modeId === 'quizOnly') {
-      if (
-        preReviewLimitStore.current === null &&
-        studyMode === 'review' &&
-        Number(config.limitMaxTime) === REVIEW_DEFAULT_MAX_TIME
-      ) {
-        preReviewLimitStore.current = 0;
-      }
-      updateField({ reviewMode: false, quizOnlyMode: true });
-    } else {
-      const patch = { reviewMode: false, quizOnlyMode: false };
-      if (preReviewLimitStore.current !== null) {
-        patch.limitMaxTime = preReviewLimitStore.current;
-        preReviewLimitStore.current = null;
-      } else if (
-        studyMode === 'review' &&
-        Number(config.limitMaxTime) === REVIEW_DEFAULT_MAX_TIME
-      ) {
+      savePreReviewLimit(preReviewLimitStore, config.limitMaxTime);
+      updateField({
+        reviewMode: true,
+        quizOnlyMode: false,
+        limitMaxTime: REVIEW_DEFAULT_MAX_TIME,
+      });
+      return;
+    }
+
+    const patch =
+      modeId === 'quizOnly'
+        ? { reviewMode: false, quizOnlyMode: true }
+        : { reviewMode: false, quizOnlyMode: false };
+
+    if (studyMode === 'review') {
+      const savedLimit = consumePreReviewLimit(preReviewLimitStore);
+      if (savedLimit !== null) {
+        patch.limitMaxTime = savedLimit;
+      } else if (Number(config.limitMaxTime) === REVIEW_DEFAULT_MAX_TIME) {
         patch.limitMaxTime = 0;
       }
-      updateField(patch);
+    } else {
+      clearPreReviewLimit(preReviewLimitStore);
     }
+
+    updateField(patch);
   };
 
   const canStart =

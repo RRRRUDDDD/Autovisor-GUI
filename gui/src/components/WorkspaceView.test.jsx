@@ -5,6 +5,7 @@ import { defaultConfig } from '../lib/configModel';
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
 });
 
 const sampleCourses = [
@@ -231,9 +232,115 @@ describe('WorkspaceView', () => {
     renderView(rerender);
 
     fireEvent.click(screen.getByRole('radio', { name: '仅做题' }));
+    expect(cfg.limitMaxTime).toBe(45);
     renderView(rerender);
 
     fireEvent.click(screen.getByRole('radio', { name: '标准学习' }));
+    expect(cfg.limitMaxTime).toBe(45);
+  });
+
+  it('restores limitMaxTime immediately when leaving review mode for quiz-only mode and across restarts', () => {
+    let cfg = {
+      ...defaultConfig(),
+      courses: [sampleCourses[0]],
+      reviewMode: true,
+      quizOnlyMode: false,
+      limitMaxTime: 30,
+    };
+    const onChangeConfig = vi.fn((updater) => {
+      cfg = typeof updater === 'function' ? updater(cfg) : updater;
+    });
+
+    const first = render(
+      <WorkspaceView
+        config={cfg}
+        onChangeConfig={onChangeConfig}
+        runtime={{}}
+        runState={{ status: 'idle' }}
+        onStartStudy={vi.fn()}
+        onReturnToProgress={vi.fn()}
+      />
+    );
+
+    // Leaving review (30) -> quizOnly immediately resets leaked 30-minute default to 0
+    fireEvent.click(screen.getByRole('radio', { name: '仅做题' }));
+    expect(cfg.quizOnlyMode).toBe(true);
+    expect(cfg.reviewMode).toBe(false);
+    expect(cfg.limitMaxTime).toBe(0);
+    first.unmount();
+
+    // Simulate app restart while in quizOnly mode, then switching to standard
+    render(
+      <WorkspaceView
+        config={cfg}
+        onChangeConfig={onChangeConfig}
+        runtime={{}}
+        runState={{ status: 'idle' }}
+        onStartStudy={vi.fn()}
+        onReturnToProgress={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('radio', { name: '标准学习' }));
+    expect(cfg.quizOnlyMode).toBe(false);
+    expect(cfg.reviewMode).toBe(false);
+    expect(cfg.limitMaxTime).toBe(0);
+  });
+
+  it('persists pre-review limitMaxTime across app restarts even after editing review duration', () => {
+    let cfg = {
+      ...defaultConfig(),
+      courses: [sampleCourses[0]],
+      reviewMode: false,
+      quizOnlyMode: false,
+      limitMaxTime: 45,
+    };
+    const onChangeConfig = vi.fn((updater) => {
+      cfg = typeof updater === 'function' ? updater(cfg) : updater;
+    });
+
+    const first = render(
+      <WorkspaceView
+        config={cfg}
+        onChangeConfig={onChangeConfig}
+        runtime={{}}
+        runState={{ status: 'idle' }}
+        onStartStudy={vi.fn()}
+        onReturnToProgress={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: '复习刷分' }));
+    expect(cfg.limitMaxTime).toBe(30);
+    first.rerender(
+      <WorkspaceView
+        config={cfg}
+        onChangeConfig={onChangeConfig}
+        runtime={{}}
+        runState={{ status: 'idle' }}
+        onStartStudy={vi.fn()}
+        onReturnToProgress={vi.fn()}
+      />
+    );
+
+    // User customizes review duration to 25 minutes, then restarts app
+    fireEvent.click(screen.getByRole('button', { name: '25分' }));
+    expect(cfg.limitMaxTime).toBe(25);
+    first.unmount();
+
+    // Fresh mount with no shared ref (simulates full app restart)
+    render(
+      <WorkspaceView
+        config={cfg}
+        onChangeConfig={onChangeConfig}
+        runtime={{}}
+        runState={{ status: 'idle' }}
+        onStartStudy={vi.fn()}
+        onReturnToProgress={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: '标准学习' }));
+    expect(cfg.reviewMode).toBe(false);
     expect(cfg.limitMaxTime).toBe(45);
   });
 

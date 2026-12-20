@@ -3,11 +3,14 @@ import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/re
 import App from './App';
 import WindowBehaviorCard from './components/settings/WindowBehaviorCard';
 import { tauriApi } from './lib/tauriApi';
+import { defaultConfig } from './lib/configModel';
+import { PRE_REVIEW_LIMIT_STORAGE_KEY } from './lib/reviewLimitStore';
 
 describe('App UI flows', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     window.localStorage.clear();
     document.documentElement.classList.remove('dark');
+    await tauriApi.clearCookies();
   });
 
   afterEach(() => {
@@ -66,11 +69,13 @@ describe('App UI flows', () => {
     ]);
     fireEvent.click(screen.getByRole('radio', { name: '复习刷分' }));
     expect(screen.getByRole('button', { name: '开始复习刷分' })).toBeTruthy();
+    expect(screen.getByLabelText('单门课程时长限制（分钟，0 为不限）').value).toBe('30');
     fireEvent.click(screen.getByRole('radio', { name: '仅做题' }));
     expect(screen.getByRole('button', { name: '开始做题检测' })).toBeTruthy();
     expect(screen.getByRole('radio', { name: '复习刷分' }).getAttribute('aria-checked')).toBe('false');
     fireEvent.click(screen.getByRole('radio', { name: '标准学习' }));
     expect(screen.getByRole('button', { name: '开始刷课' })).toBeTruthy();
+    expect(screen.getByLabelText('单门课程时长限制（分钟，0 为不限）').value).toBe('0');
 
     // 4. Navigates to 系统设置, verifies categorized settings tabs & controls, and toggles dark theme from rail
     fireEvent.click(screen.getByText('系统设置'));
@@ -231,5 +236,35 @@ describe('App UI flows', () => {
     });
     const alertBanner = screen.getByRole('alert', { name: '正式考试异常提醒' });
     expect(alertBanner.textContent).toContain('正式考试自动作答异常，请人工核对并交卷');
+  });
+
+  it('restores persisted pre-review limitMaxTime when App restarts in review mode and switches back to standard', async () => {
+    window.localStorage.setItem(PRE_REVIEW_LIMIT_STORAGE_KEY, '0');
+    vi.spyOn(tauriApi, 'loadConfig').mockResolvedValue({
+      ...defaultConfig(),
+      reviewMode: true,
+      quizOnlyMode: false,
+      limitMaxTime: 25,
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: '手机号登录' })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('tab', { name: '手机号登录' }));
+    fireEvent.change(screen.getByLabelText('手机号'), { target: { value: '13800138000' } });
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'secret123' } });
+    fireEvent.click(screen.getByRole('button', { name: /登录并自动识别课程/ }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('radio', { name: '复习刷分' }).getAttribute('aria-checked')).toBe('true');
+    });
+    expect(screen.getByLabelText('单门课程时长限制（分钟，0 为不限）').value).toBe('25');
+
+    fireEvent.click(screen.getByRole('radio', { name: '标准学习' }));
+    expect(screen.getByRole('radio', { name: '标准学习' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByLabelText('单门课程时长限制（分钟，0 为不限）').value).toBe('0');
+    expect(window.localStorage.getItem(PRE_REVIEW_LIMIT_STORAGE_KEY)).toBeNull();
   });
 });
