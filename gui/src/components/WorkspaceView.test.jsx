@@ -177,6 +177,94 @@ describe('WorkspaceView', () => {
     expect(cfg.limitMaxTime).toBe(30);
   });
 
+  it('restores previous limitMaxTime when switching from review mode back to standard mode', () => {
+    let cfg = {
+      ...defaultConfig(),
+      courses: [sampleCourses[0]],
+      reviewMode: false,
+      quizOnlyMode: false,
+      limitMaxTime: 0,
+    };
+    const onChangeConfig = vi.fn((updater) => {
+      cfg = typeof updater === 'function' ? updater(cfg) : updater;
+    });
+    const renderView = (rerenderFn) =>
+      rerenderFn(
+        <WorkspaceView
+          config={cfg}
+          onChangeConfig={onChangeConfig}
+          runtime={{}}
+          runState={{ status: 'idle' }}
+          onStartStudy={vi.fn()}
+          onReturnToProgress={vi.fn()}
+        />
+      );
+
+    const { rerender } = render(
+      <WorkspaceView
+        config={cfg}
+        onChangeConfig={onChangeConfig}
+        runtime={{}}
+        runState={{ status: 'idle' }}
+        onStartStudy={vi.fn()}
+        onReturnToProgress={vi.fn()}
+      />
+    );
+
+    // Standard (0) -> Review (30) -> Standard (0)
+    fireEvent.click(screen.getByRole('radio', { name: '复习刷分' }));
+    expect(cfg.limitMaxTime).toBe(30);
+    renderView(rerender);
+
+    fireEvent.click(screen.getByRole('radio', { name: '标准学习' }));
+    expect(cfg.reviewMode).toBe(false);
+    expect(cfg.limitMaxTime).toBe(0);
+    renderView(rerender);
+
+    // Standard (45) -> Review (30) -> QuizOnly -> Standard (45)
+    fireEvent.click(screen.getByRole('button', { name: '45分' }));
+    expect(cfg.limitMaxTime).toBe(45);
+    renderView(rerender);
+
+    fireEvent.click(screen.getByRole('radio', { name: '复习刷分' }));
+    expect(cfg.limitMaxTime).toBe(30);
+    renderView(rerender);
+
+    fireEvent.click(screen.getByRole('radio', { name: '仅做题' }));
+    renderView(rerender);
+
+    fireEvent.click(screen.getByRole('radio', { name: '标准学习' }));
+    expect(cfg.limitMaxTime).toBe(45);
+  });
+
+  it('resets default 30-minute review limit back to 0 when app starts in review mode and switches to standard', () => {
+    let cfg = {
+      ...defaultConfig(),
+      courses: [sampleCourses[0]],
+      reviewMode: true,
+      quizOnlyMode: false,
+      limitMaxTime: 30,
+    };
+    const onChangeConfig = vi.fn((updater) => {
+      cfg = typeof updater === 'function' ? updater(cfg) : updater;
+    });
+
+    render(
+      <WorkspaceView
+        config={cfg}
+        onChangeConfig={onChangeConfig}
+        runtime={{}}
+        runState={{ status: 'idle' }}
+        onStartStudy={vi.fn()}
+        onReturnToProgress={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: '标准学习' }));
+    expect(cfg.reviewMode).toBe(false);
+    expect(cfg.limitMaxTime).toBe(0);
+  });
+
   it('keeps 已完成 for non-AI-smart courses at 100% and splits 资源已完成 + mastery for AI-smart courses detected by URL', () => {
     const cfg = {
       ...defaultConfig(),

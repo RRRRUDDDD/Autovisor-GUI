@@ -24,6 +24,7 @@ const WorkspaceView = ({
   onStartStudy,
   onReturnToProgress,
   onCheckCourse,
+  preReviewLimitRef,
 }) => {
   const courses = config.courses || EMPTY_COURSES;
   const enabledCount = useMemo(() => courses.filter((c) => c.enabled).length, [courses]);
@@ -69,6 +70,7 @@ const WorkspaceView = ({
         onRetrySave={onRetrySave}
         onStartStudy={onStartStudy}
         onReturnToProgress={onReturnToProgress}
+        preReviewLimitRef={preReviewLimitRef}
       />
     </div>
   );

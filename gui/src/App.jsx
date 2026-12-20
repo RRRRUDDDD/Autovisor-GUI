@@ -56,6 +56,7 @@ export default function App() {
   const [startError, setStartError] = useState('');
 
   const mountedRef = useRef(true);
+  const preReviewLimitRef = useRef(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -746,6 +747,7 @@ export default function App() {
                 onStartStudy={handleStartStudy}
                 onReturnToProgress={handleReturnToProgress}
                 onCheckCourse={handleRunCourseCheck}
+                preReviewLimitRef={preReviewLimitRef}
               />
             )}
 

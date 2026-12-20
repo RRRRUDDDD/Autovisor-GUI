@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -13,6 +13,7 @@ import NumberInput from '../ui/NumberInput';
 import Switch from '../ui/Switch';
 
 const SPEED_PRESETS = [1.0, 1.2, 1.5, 1.8];
+const REVIEW_DEFAULT_MAX_TIME = 30;
 
 const TIME_PRESETS = [
   { label: '不限', value: 0 },
@@ -56,8 +57,11 @@ export default function StudyParamsSidebar({
   onRetrySave,
   onStartStudy,
   onReturnToProgress,
+  preReviewLimitRef,
 }) {
   const [invalidFields, setInvalidFields] = useState({});
+  const localPreReviewLimitRef = useRef(null);
+  const preReviewLimitStore = preReviewLimitRef || localPreReviewLimitRef;
 
   const setFieldValid = useCallback((field, valid) => {
     setInvalidFields((current) => {
@@ -82,12 +86,34 @@ export default function StudyParamsSidebar({
     STUDY_MODES.find((item) => item.id === studyMode) || STUDY_MODES[0];
 
   const handleSelectMode = (modeId) => {
+    if (modeId === studyMode) return;
+
     if (modeId === 'review') {
-      updateField({ reviewMode: true, quizOnlyMode: false, limitMaxTime: 30 });
+      if (preReviewLimitStore.current === null) {
+        preReviewLimitStore.current = config.limitMaxTime;
+      }
+      updateField({ reviewMode: true, quizOnlyMode: false, limitMaxTime: REVIEW_DEFAULT_MAX_TIME });
     } else if (modeId === 'quizOnly') {
+      if (
+        preReviewLimitStore.current === null &&
+        studyMode === 'review' &&
+        Number(config.limitMaxTime) === REVIEW_DEFAULT_MAX_TIME
+      ) {
+        preReviewLimitStore.current = 0;
+      }
       updateField({ reviewMode: false, quizOnlyMode: true });
     } else {
-      updateField({ reviewMode: false, quizOnlyMode: false });
+      const patch = { reviewMode: false, quizOnlyMode: false };
+      if (preReviewLimitStore.current !== null) {
+        patch.limitMaxTime = preReviewLimitStore.current;
+        preReviewLimitStore.current = null;
+      } else if (
+        studyMode === 'review' &&
+        Number(config.limitMaxTime) === REVIEW_DEFAULT_MAX_TIME
+      ) {
+        patch.limitMaxTime = 0;
+      }
+      updateField(patch);
     }
   };
 
