@@ -224,6 +224,13 @@ export default function StudyParamsSidebar({
                 description="移出屏幕后台学习（遇安全验证会自动前置）"
               />
               <Switch
+                id="fullResourceRecheck"
+                checked={config.fullResourceRecheck !== false}
+                onChange={(fullResourceRecheck) => updateField({ fullResourceRecheck })}
+                label="每次重新检查所有资源（更稳、更慢）"
+                description="开启：每个知识点都重新点开核对；关闭：只补查上次没核对过的漏项，已完成课程重跑能省十几分钟"
+              />
+              <Switch
                 id="shutdownOnComplete"
                 checked={config.shutdownOnComplete === true}
                 onChange={(shutdownOnComplete) => updateField({ shutdownOnComplete })}

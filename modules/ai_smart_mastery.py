@@ -1083,6 +1083,28 @@ async def run_course_mastery(
     if skipped_free:
         logger.info(f"免考知识点 {len(skipped_free)} 个, 不计入掌握度, 跳过.")
 
+    # 掌握度进度：分母只算实际要刷的知识点(免考不计), 供 GUI 画达标进度条
+    total_nodes = len(pending)
+    mastered: set[str] = set()
+    processed = 0
+    values: dict[str, float] = {}
+
+    def _emit_mastery_progress(value=None, name: str | None = None, finished: bool = False) -> None:
+        average = round(sum(values.values()) / len(values), 1) if values else None
+        logger.event(
+            "掌握度进度",
+            总数=total_nodes,
+            已达标=len(mastered),
+            已处理=processed,
+            当前掌握度=value,
+            平均掌握度=average,
+            名称=name,
+            完成=finished,
+            免考=len(skipped_free),
+        )
+
+    _emit_mastery_progress()
+
     for pass_index in range(1, max(1, passes) + 1):
         if not pending:
             break
@@ -1100,6 +1122,7 @@ async def run_course_mastery(
         still_pending: list[dict] = []
         improved = 0
         for index, node in enumerate(pending, 1):
+            processed += 1
             name = node.get("name") or node["nodeUid"]
             prefix = (
                 f"[{pass_index}-{index}/{len(pending)}] "
@@ -1112,11 +1135,16 @@ async def run_course_mastery(
             except Exception as error:
                 logger.warn(f"读取掌握度失败: {type(error).__name__}: {error}")
                 still_pending.append(node)
+                _emit_mastery_progress(value=None, name=name)
                 continue
             logger.event("知识点状态", 名称=name, 掌握度=mastery)
+            if isinstance(mastery, (int, float)):
+                values[node["nodeUid"]] = float(mastery)
             if mastery is not None and mastery >= target:
                 summary["skipped"].append({"name": name, "mastery": mastery})
+                mastered.add(node["nodeUid"])
                 logger.info(f"已达标, 跳过: {mastery}%")
+                _emit_mastery_progress(value=mastery, name=name)
                 continue
 
             try:
@@ -1132,6 +1160,7 @@ async def run_course_mastery(
             except Exception as error:
                 logger.error(f"刷掌握度异常: {type(error).__name__}: {error}")
                 still_pending.append(node)
+                _emit_mastery_progress(value=None, name=name)
                 continue
 
             final = result.get("mastery")
@@ -1151,6 +1180,11 @@ async def run_course_mastery(
                 if final is not None and mastery is not None and final > mastery:
                     improved += 1
             logger.event("知识点完成", 名称=name, 前=mastery, 后=final, 轮次=pass_index)
+            if isinstance(final, (int, float)):
+                values[node["nodeUid"]] = float(final)
+            if final is not None and final >= target:
+                mastered.add(node["nodeUid"])
+            _emit_mastery_progress(value=final, name=name)
 
         summary["passes"].append(
             {"pass": pass_index, "pending": len(pending), "still": len(still_pending)}
@@ -1170,6 +1204,8 @@ async def run_course_mastery(
         # 补刷只跑没达标的, 且不放宽免考过滤
         pending = still_pending
         logger.info(f"进入第 {pass_index + 1} 轮补刷, 剩余 {len(pending)} 个知识点.")
+
+    _emit_mastery_progress(finished=True)
 
     for record in records.values():
         if record.get("after") is not None and record["after"] >= target:

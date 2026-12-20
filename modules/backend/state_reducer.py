@@ -16,6 +16,7 @@ EVT_AI_RESOURCE_REVIEW_DONE = "ai-smart 资源复习完成"
 EVT_AI_COURSE_DONE = "ai-smart 课程完成"
 EVT_KP_STATUS = "知识点状态"
 EVT_MASTERY_RESULT = "掌握度结果"
+EVT_MASTERY_PROGRESS = "掌握度进度"
 EVT_KP_DONE = "知识点完成"
 EVT_EXAM_SCOPE = "接口考试范围"
 EVT_KP_EXAM = "知识点考试"
@@ -51,6 +52,10 @@ def default_run_state() -> dict:
         "catalogType": "",
         "currentLesson": "",
         "lessonProgress": 0.0,
+        "masteryTotal": 0,
+        "masteryDone": 0,
+        "masteryPercent": 0.0,
+        "masteryAverage": None,
         "progressDesc": "",
         "remainingMinutes": None,
         "courseElapsedMin": 0.0,
@@ -206,6 +211,28 @@ def _handle_kp_done(state: dict, fields: dict) -> bool:
     state["completedLessons"].append(
         {"title": f"{kp_name}（掌握度 {pct:g}%）", "time": format_hms_local()}
     )
+    return True
+
+
+def _handle_mastery_progress(state: dict, fields: dict) -> bool:
+    """整体掌握度进度: 已达标知识点 / 应刷知识点, 供 GUI 画达标进度条."""
+    total = fields.get("总数")
+    if not isinstance(total, (int, float)) or total <= 0:
+        return False
+    done = fields.get("已达标")
+    done_i = int(done) if isinstance(done, (int, float)) else 0
+    total_i = int(total)
+    state["masteryTotal"] = total_i
+    state["masteryDone"] = max(0, min(done_i, total_i))
+    state["masteryPercent"] = _clamp_pct(done_i / total_i * 100.0)
+    average = fields.get("平均掌握度")
+    if isinstance(average, (int, float)):
+        state["masteryAverage"] = round(float(average), 1)
+    skipped = fields.get("免考")
+    desc = f"掌握度达标 {done_i}/{total_i}"
+    if isinstance(skipped, (int, float)) and skipped > 0:
+        desc += f"（免考 {int(skipped)} 个已排除）"
+    state["progressDesc"] = desc
     return True
 
 
@@ -390,6 +417,7 @@ EVENT_HANDLERS: dict[str, Callable[[dict, dict], bool]] = {
     EVT_AI_COURSE_DONE: _handle_ai_course_done,
     EVT_KP_STATUS: _handle_kp_status,
     EVT_MASTERY_RESULT: _handle_mastery_result,
+    EVT_MASTERY_PROGRESS: _handle_mastery_progress,
     EVT_KP_DONE: _handle_kp_done,
     EVT_EXAM_SCOPE: _handle_exam_scope,
     EVT_KP_EXAM: _handle_kp_exam,
@@ -415,6 +443,10 @@ def apply_context_fields(state: dict, fields: dict) -> bool:
         state["courseIndex"] = course_idx
         state["courseTotal"] = course_total
         state["lessonProgress"] = 0.0
+        state["masteryTotal"] = 0
+        state["masteryDone"] = 0
+        state["masteryPercent"] = 0.0
+        state["masteryAverage"] = None
         state["remainingMinutes"] = None
         state["courseElapsedMin"] = 0.0
         changed = True
@@ -423,6 +455,10 @@ def apply_context_fields(state: dict, fields: dict) -> bool:
         if ratio is not None:
             state["courseIndex"], state["courseTotal"] = ratio
             state["lessonProgress"] = 0.0
+            state["masteryTotal"] = 0
+            state["masteryDone"] = 0
+            state["masteryPercent"] = 0.0
+            state["masteryAverage"] = None
             state["remainingMinutes"] = None
             state["courseElapsedMin"] = 0.0
             changed = True

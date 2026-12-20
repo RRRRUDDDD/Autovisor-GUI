@@ -2,6 +2,7 @@
 """内置本地 HTTP / SSE 服务端、请求安全校验与路由处理器。"""
 from __future__ import annotations
 
+import asyncio
 import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -380,6 +381,44 @@ class BackendRequestHandler(BaseHTTPRequestHandler):
         except (ValueError, RuntimeError) as exc:
             self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
 
+    def _post_window(self, body: dict):
+        """播放窗口控制: status / show / hide / toggle."""
+        from modules import window_control
+
+        action = str(body.get("action") or "status").strip().lower()
+        snapshot = window_control.window_snapshot()
+        if action == "status":
+            self._send_json(HTTPStatus.OK, snapshot)
+            return
+        page = window_control.get_active_page()
+        loop = window_control.get_active_loop()
+        if page is None or loop is None or loop.is_closed():
+            self._send_json(
+                HTTPStatus.CONFLICT, {"error": "当前没有运行中的浏览器", **snapshot}
+            )
+            return
+
+        async def _run() -> bool:
+            if action == "show":
+                await window_control.display_window(page)
+            elif action == "hide":
+                await window_control.hide_window(page)
+            elif action == "toggle":
+                await window_control.toggle_window(page)
+            else:
+                raise ValueError("不支持的窗口操作")
+            return window_control.is_window_hidden(page)
+
+        try:
+            hidden = bool(asyncio.run_coroutine_threadsafe(_run(), loop).result(timeout=15))
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(HTTPStatus.BAD_GATEWAY, {"error": f"窗口操作失败: {exc}"})
+            return
+        self._send_json(HTTPStatus.OK, {"available": True, "hidden": hidden})
+
     def _post_tasks_stop(self, _body: dict):
         state = self.server.manager.stop_task()
         self._send_json(HTTPStatus.OK, state)
@@ -756,6 +795,7 @@ _POST_ROUTES = {
     "/api/tasks/stop": BackendRequestHandler._post_tasks_stop,
     "/api/tasks/cancel-shutdown": BackendRequestHandler._post_tasks_cancel_shutdown,
     "/api/tasks/debug": BackendRequestHandler._post_tasks_debug,
+    "/api/window": BackendRequestHandler._post_window,
     "/api/notify/test": BackendRequestHandler._post_notify_test,
     "/api/cache/export": BackendRequestHandler._post_cache_export,
     "/api/cache/import": BackendRequestHandler._post_cache_import,

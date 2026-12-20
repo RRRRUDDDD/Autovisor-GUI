@@ -157,6 +157,8 @@ const SettingsView = ({
         <WindowBehaviorCard
           closeBehavior={closeBehavior}
           onChangeCloseBehavior={onChangeCloseBehavior}
+          config={config}
+          onUpdateConfig={updateField}
         />
 
         <BrowserNetworkCard

@@ -87,3 +87,18 @@ pub async fn set_debug_log(
         .and_then(|v| v.as_bool())
         .unwrap_or(enabled))
 }
+
+/// 读取本地记录的每门课掌握度结果(GUI 课程卡片用于区分"资源完成"和"真正完成")
+#[tauri::command]
+pub fn get_course_mastery() -> Result<serde_json::Value, AppError> {
+    let path = data_dir().join("data").join("course_mastery.json");
+    if !path.is_file() {
+        return Ok(serde_json::json!({ "version": 1, "courses": {} }));
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|err| AppError::Config(format!("读取掌握度记录失败: {err}")))?;
+    // 兼容被外部编辑器写成 UTF-8 BOM 的文件(例如用 PowerShell 改过)
+    let text = text.trim_start_matches('\u{feff}');
+    serde_json::from_str(text)
+        .map_err(|err| AppError::Config(format!("解析掌握度记录失败: {err}")))
+}

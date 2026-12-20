@@ -102,6 +102,13 @@ from modules.tasks import (
     wait_for_verify,
 )
 from modules.url_router import parse_url
+from modules.window_control import (
+    auto_hide_watch,
+    clear_active_page,
+    is_window_hidden,
+    set_active_page,
+)
+from modules.window_hotkey import WindowHotkey
 from modules.utils import (
     clear_cookies,
     display_window,
@@ -212,6 +219,7 @@ async def _main_impl(
     quiz_page.reset_zhidao_cooldown()
     quiz_page.llm.set_proxy(getattr(config, "proxy", ""))
     modules, tasks = [], []
+    window_hotkey = None
     all_courses_complete = True
     run_ok = True
     if config.enableAutoCaptcha:
@@ -234,6 +242,7 @@ async def _main_impl(
         _on_new_page = None
         try:
             page, context = session.page, session.context
+            set_active_page(page, asyncio.get_running_loop())
 
             # 捕获课程流程中新开的测验页面(如课堂测验跳转的新标签页), 自动作答
             def _on_new_page(new_page):
@@ -286,6 +295,10 @@ async def _main_impl(
                 "后台任务启动",
                 任务=", ".join(task.get_coro().__name__ for task in tasks),
             )
+            if getattr(config, "autoHideOnBlurSeconds", 0):
+                tasks.append(asyncio.create_task(auto_hide_watch(page, config, logger)))
+            window_hotkey = WindowHotkey(page, asyncio.get_running_loop(), logger)
+            window_hotkey.register()
             monitor_task = asyncio.create_task(task_monitor(tasks))
 
             course_total = len(config.course_urls)
@@ -520,6 +533,20 @@ async def _main_impl(
             await asyncio.gather(*tasks, *pending_quiz_tasks, return_exceptions=True)
             if monitor_task:
                 await asyncio.gather(monitor_task, return_exceptions=True)
+            if window_hotkey is not None:
+                window_hotkey.unregister()
+                window_hotkey = None
+            try:
+                clear_active_page(page)
+            except Exception:
+                pass
+            # 任务结束时把播放窗口移回屏幕内, 避免用户以为程序卡住
+            try:
+                if is_window_hidden(page):
+                    await display_window(page)
+                    logger.info("任务结束, 播放窗口已移回屏幕内.")
+            except Exception:
+                pass
             if context is not None:
                 try:
                     await persist_login_cookies(context, ctx=ctx)

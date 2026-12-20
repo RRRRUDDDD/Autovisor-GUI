@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 import sys
 import threading
@@ -78,6 +79,35 @@ async def _try_build_resource_api(page: Page, config, build_api_fn, logger):
         return None
 
 
+def _nodes_pending_recheck(
+    nodes: list[dict],
+    checked_names: set[str],
+    failed_names: set[str] | None = None,
+    uncertain_names: set[str] | None = None,
+) -> list[dict]:
+    """「必学资源补齐」只补查上一轮没核对过的知识点.
+
+    第一遍 run_ai_smart_course 已经逐个点开核对过全部知识点, 第二阶段只是
+    兜底「大纲漏项」(如绪论/default 单元)。保守策略:
+    - 只有平台节点数与第一遍核对数一致时才跳过;
+    - 第一遍失败的、以及「点开没有资源区」的不确定节点, 仍然复核。
+    """
+    if not checked_names:
+        return list(nodes)
+    failed = set(failed_names or ())
+    uncertain = set(uncertain_names or ())
+    pending: list[dict] = []
+    for node in nodes:
+        name = str(node.get("name") or "").strip()
+        if not name or name in failed or name in uncertain:
+            pending.append(node)
+            continue
+        if name in checked_names:
+            continue
+        pending.append(node)
+    return pending
+
+
 async def run_resources_stage(
     page: Page, course_url: str, config, logger, playback_enabled
 ) -> dict:
@@ -98,6 +128,32 @@ async def run_resources_stage(
     payload = await enum_fn(page, course_url)
     nodes = list(payload.get("nodes") or [])
     logger.event("资源补齐范围", 知识点=len(nodes))
+
+    # 第一遍已逐个核对过的知识点不再重复扫; 只补查漏项/失败项。
+    # 设置 fullResourceRecheck=True 时退回旧的"全量复核"行为。
+    if not getattr(config, "fullResourceRecheck", False):
+        from modules import ai_smart as _ai_smart
+
+        checked_names, failed_names, uncertain_names = _ai_smart.get_last_run_summary()
+        if checked_names and len(checked_names) == len(nodes):
+            before = len(nodes)
+            nodes = _nodes_pending_recheck(
+                nodes, checked_names, failed_names, uncertain_names
+            )
+            skipped = before - len(nodes)
+            if skipped > 0:
+                logger.info(
+                    f"跳过 {skipped} 个已在上一步核对过的知识点, 只补查 {len(nodes)} 个."
+                )
+            if not nodes:
+                logger.info("全部知识点已在上一步核对完毕, 跳过重复补齐.")
+                return {}
+        elif checked_names:
+            logger.info(
+                f"知识点数量不一致(平台 {len(nodes)} / 上一步 {len(checked_names)}), "
+                "本次仍做全量复核."
+            )
+
     started_at = time.monotonic()
     total_done = total_failed = 0
     api = await _try_build_resource_api(page, config, build_api_fn, logger)
@@ -582,4 +638,78 @@ async def run_mastery_stage(page: Page, course_url: str, config, logger) -> dict
         force_redo=bool(getattr(config, "forceRedoAnswered", False)),
         skip_free_exam=bool(getattr(config, "skip_ai_free_exam", True)),
     )
+    _record_course_mastery(course_url, summary, target, logger)
     return summary
+
+
+def _mastery_counts(summary: dict, target: int) -> tuple[int, int, int]:
+    """统计 (达标数, 应刷总数, 免考数).
+
+    口径: 达标 = 本轮刷到达标的 + 读出来本来就达标的(被跳过但 mastery>=target);
+    应刷总数 = 参与统计的知识点(排除免考)。
+    """
+    records = list(summary.get("done") or []) + list(summary.get("failed") or [])
+    skipped = list(summary.get("skipped") or [])
+    free = [item for item in skipped if item.get("reason") == "免考"]
+    graded = [item for item in skipped if item.get("reason") != "免考"]
+
+    def _reached(value) -> bool:
+        return isinstance(value, (int, float)) and value >= target
+
+    done = sum(1 for item in records if _reached(item.get("after")))
+    done += sum(1 for item in graded if _reached(item.get("mastery")))
+    return done, len(records) + len(graded), len(free)
+
+
+def _record_course_mastery(course_url: str, summary: dict, target: int, logger) -> None:
+    """把本轮掌握度结果写入 data/course_mastery.json, 供 GUI 课程卡片显示.
+
+    课程卡片此前只看「学习进度 100%」就标「已完成」, 会让人误以为整门课做完了;
+    这里记录真实掌握度, 卡片据此区分「资源已完成」和「真正完成」。
+    """
+    try:
+        done, total, skipped_free = _mastery_counts(summary, target)
+        if total <= 0:
+            return
+        percents = [
+            float(item["after"])
+            for item in (summary.get("done") or []) + (summary.get("failed") or [])
+            if isinstance(item.get("after"), (int, float))
+        ]
+        graded = [
+            item
+            for item in (summary.get("skipped") or [])
+            if item.get("reason") != "免考"
+        ]
+        percents += [
+            float(item["mastery"])
+            for item in graded
+            if isinstance(item.get("mastery"), (int, float))
+        ]
+        average = round(sum(percents) / len(percents), 1) if percents else None
+        path = Path(get_runtime_path("data", "course_mastery.json"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {}
+        if path.is_file():
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8-sig")) or {}
+            except Exception:
+                payload = {}
+        key = str(course_url or "").strip()
+        if not key:
+            return
+        payload.setdefault("version", 1)
+        payload.setdefault("courses", {})[key] = {
+            "url": key,
+            "done": done,
+            "total": total,
+            "percent": round(done / total * 100, 1),
+            "average": average,
+            "target": int(target),
+            "freeSkipped": skipped_free,
+            "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()),
+        }
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        logger.event("掌握度记录", 文件=str(path), 达标=f"{done}/{total}", 平均掌握度=average)
+    except Exception as exc:  # noqa: BLE001
+        logger.warn(f"写入课程掌握度记录失败: {type(exc).__name__}: {exc}")

@@ -14,6 +14,25 @@ from modules.utils import get_video_attr
 
 
 AI_SMART_HOST = "ai-smart-course-student-pro.zhihuishu.com"
+
+# 上一轮已经逐个核对过的知识点标题, 供后续「必学资源补齐」阶段做差集,
+# 避免已完成课程每次重跑都把 95 个知识点全量再扫一遍.
+_last_run_checked: set[str] = set()
+_last_run_failed: set[str] = set()
+_last_run_uncertain: set[str] = set()
+
+
+def get_last_run_summary() -> tuple[set[str], set[str], set[str]]:
+    return set(_last_run_checked), set(_last_run_failed), set(_last_run_uncertain)
+
+
+def _record_run_summary(
+    checked: set[str], failed: set[str], uncertain: set[str] | None = None
+) -> None:
+    global _last_run_checked, _last_run_failed, _last_run_uncertain
+    _last_run_checked = set(checked)
+    _last_run_failed = set(failed)
+    _last_run_uncertain = set(uncertain or ())
 KNOWLEDGE_CONTENT = ".knowledge-content"
 MODULE_ITEM = ".knowledge-content > div[id^='knowledgeItem-']"
 UNIT_ITEM = ":scope > .content-list > .conlist-sub-content"
@@ -34,7 +53,7 @@ class AiSmartTarget:
 
     @property
     def label(self) -> str:
-        return f"{self.module} / {self.unit} / {self.title}"
+        return " / ".join(part for part in (self.module, self.unit, self.title) if part)
 
 
 def is_ai_smart_url(url: str | None) -> bool:
@@ -87,7 +106,7 @@ def build_targets(outline: dict | None) -> list[AiSmartTarget]:
                 if not isinstance(item, dict):
                     continue
                 item_title = normalize_text(item.get("title"))
-                if not unit_title or not item_title:
+                if not item_title:
                     continue
                 targets.append(
                     AiSmartTarget(
@@ -115,6 +134,10 @@ async def extract_outline(page: Page) -> dict:
     return await page.evaluate(
         """() => {
             const normalize = (value) => (value || '').replace(/\\s+/g, ' ').trim();
+            const toItem = (itemEl) => ({
+                title: normalize(itemEl.querySelector('.item-title')?.textContent),
+                progress: normalize(itemEl.innerText),
+            });
             const modules = [...document.querySelectorAll(
                 '.knowledge-content > div[id^="knowledgeItem-"]'
             )].map((moduleEl) => {
@@ -139,12 +162,17 @@ async def extract_outline(page: Page) -> dict:
                     }
                     const items = [...unitEl.querySelectorAll(
                         ':scope > .conlist-content-box > .item-content'
-                    )].map((itemEl) => ({
-                        title: normalize(itemEl.querySelector('.item-title')?.textContent),
-                        progress: normalize(itemEl.innerText),
-                    })).filter((item) => item.title);
+                    )].map(toItem).filter((item) => item.title);
                     return { title: unitTitle, items };
                 }).filter(Boolean);
+                // 兼容没有「知识单元」分组、知识点直接挂在模块下的课程结构
+                const flatItems = [...moduleEl.querySelectorAll('.item-content')]
+                    .filter((itemEl) => !itemEl.closest('.conlist-sub-content'))
+                    .map(toItem)
+                    .filter((item) => item.title);
+                if (flatItems.length) {
+                    units.push({ title: '', items: flatItems });
+                }
                 return { title, units };
             }).filter(Boolean);
             return { modules };
@@ -155,68 +183,134 @@ async def extract_outline(page: Page) -> dict:
 async def _select_module_tab(page: Page, module_name: str) -> None:
     if not module_name:
         return
-    tabs = await page.locator(".ant-tabs-tab-btn").all()
-    for tab in tabs:
-        if normalize_text(await tab.text_content()) == normalize_text(module_name):
-            await tab.click()
-            await page.wait_for_timeout(500)
-            return
+    # 目录标签横向滚动, 远端的标签用 Playwright 点击会报 "outside of the viewport",
+    # 这里直接派发 DOM click 由 Vue 处理.
+    clicked = await page.evaluate(
+        """(name) => {
+            const normalize = (value) => (value || '').replace(/\\s+/g, ' ').trim();
+            const tab = [...document.querySelectorAll('.ant-tabs-tab-btn')]
+                .find((el) => normalize(el.textContent) === name);
+            if (!tab) {
+                return false;
+            }
+            tab.click();
+            return true;
+        }""",
+        normalize_text(module_name),
+    )
+    if clicked:
+        await page.wait_for_timeout(500)
+
+
+_FIND_ITEM_JS = """({module, unit, title}) => {
+    const normalize = (value) => (value || '').replace(/\\s+/g, ' ').trim();
+    const moduleEl = [...document.querySelectorAll(
+        '.knowledge-content > div[id^="knowledgeItem-"]'
+    )].find((el) => normalize(
+        el.querySelector(':scope > .content-list-title .title-left-text')?.textContent
+    ) === module);
+    if (!moduleEl) {
+        return '';
+    }
+    let scope = moduleEl;
+    if (unit) {
+        scope = [...moduleEl.querySelectorAll(
+            ':scope > .content-list > .conlist-sub-content'
+        )].find((el) => normalize(
+            el.querySelector(':scope > .content-list-title .title-left-sub-text')?.textContent
+        ) === unit);
+        if (!scope) {
+            return '';
+        }
+    }
+    const items = [...scope.querySelectorAll('.item-content')].filter((itemEl) => {
+        const group = itemEl.closest('.conlist-sub-content');
+        return unit ? group === scope : !group;
+    });
+    const textOf = (el) => normalize(el.querySelector('.item-title')?.textContent);
+    const loose = (value) => (value || '').replace(/[\\s（）()？?！!，,。.、"“”'']/g, '');
+    let itemEl = items.find((el) => textOf(el) === title);
+    if (!itemEl) {
+        const targetLoose = loose(title);
+        itemEl = items.find((el) => {
+            const text = loose(textOf(el));
+            return text && targetLoose && (text === targetLoose
+                || text.includes(targetLoose) || targetLoose.includes(text));
+        });
+    }
+    return itemEl && itemEl.id ? itemEl.id : '';
+}"""
 
 
 async def _find_target_item(page: Page, target: AiSmartTarget) -> Locator | None:
-    modules = await page.locator(MODULE_ITEM).all()
-    for module in modules:
-        module_title = normalize_text(
-            await module.locator(":scope > .content-list-title .title-left-text")
-            .first.text_content()
-        )
-        if target.module and module_title != normalize_text(target.module):
-            continue
-        units = await module.locator(UNIT_ITEM).all()
-        for unit in units:
-            unit_title = normalize_text(
-                await unit.locator(":scope > .content-list-title .title-left-sub-text")
-                .first.text_content()
-            )
-            if target.unit and unit_title != normalize_text(target.unit):
-                continue
-            items = await unit.locator(SUB_ITEM).all()
-            for item in items:
-                item_title = normalize_text(
-                    await item.locator(".item-title").first.text_content()
-                )
-                if item_title == normalize_text(target.title):
-                    return item
-    return None
+    item_id = await page.evaluate(
+        _FIND_ITEM_JS,
+        {"module": target.module, "unit": target.unit, "title": target.title},
+    )
+    if not item_id:
+        return None
+    return page.locator(f"[id='{item_id}']").first
 
 
-async def open_target(page: Page, target: AiSmartTarget) -> bool:
+async def open_target_status(
+    page: Page, target: AiSmartTarget, home_url: str | None = None
+) -> str:
+    """打开知识点并判断它是不是「资源型」节点.
+
+    返回:
+    - "opened": 资源区已出现, 可以按必学资源处理;
+    - "no_resources": 点开了但页面没有资源区(如「期末复习参考题」这类复习题节点),
+      应跳过而不是记为失败;
+    - "not_found": 目录里找不到该知识点/模块。
+    """
     await _select_module_tab(page, target.module)
     item = await _find_target_item(page, target)
     if item is None:
-        return False
+        return "not_found"
     await item.scroll_into_view_if_needed()
     await item.click()
+    for attempt in range(2):
+        try:
+            await page.wait_for_selector(".resources-section", state="attached", timeout=12_000)
+            return "opened"
+        except TimeoutError:
+            if attempt == 0 and home_url:
+                # 资源区偶尔加载很慢, 给一次重新进入的机会, 避免误判成"复习题节点"
+                await _load_home(page, home_url)
+                await _select_module_tab(page, target.module)
+                item = await _find_target_item(page, target)
+                if item is None:
+                    return "not_found"
+                await item.scroll_into_view_if_needed()
+                await item.click()
+                continue
+            return "no_resources"
+    return "no_resources"
+
+
+async def open_target(page: Page, target: AiSmartTarget) -> bool:
+    return await open_target_status(page, target) == "opened"
+
+
+async def get_required_section(page: Page) -> Locator | None:
+    """返回「必学资源」区域; 该知识点只有选学资源时返回 None(不视为错误)."""
     try:
-        await page.wait_for_selector(".resources-section", state="attached", timeout=15_000)
+        await page.wait_for_selector(".resources-section", state="attached", timeout=10_000)
     except TimeoutError:
-        return False
-    return True
-
-
-async def get_required_section(page: Page) -> Locator:
-    await page.wait_for_selector(".resources-section", state="attached", timeout=10_000)
+        return None
     sections = page.locator(".resources-section")
     for index in range(await sections.count()):
         section = sections.nth(index)
         title = await section.locator(".resources-detail-title").first.text_content()
         if normalize_text(title) == REQUIRED_SECTION_TITLE:
             return section
-    raise RuntimeError("未找到必学资源区域")
+    return None
 
 
 async def list_required_resources(page: Page) -> list[Locator]:
     section = await get_required_section(page)
+    if section is None:
+        return []
     return await section.locator(RESOURCE_CARD).all()
 
 
@@ -341,7 +435,8 @@ async def _play_video(page: Page) -> None:
     await page.evaluate(
         """() => {
             const video = document.querySelector('video');
-            if (video && video.paused) {
+            // 已播完的视频再调 play() 会从头重播, 会造成无限循环, 必须排除
+            if (video && video.paused && !video.ended) {
                 video.play().catch(() => {});
             }
         }"""
@@ -373,6 +468,19 @@ async def _seek_video(page: Page, target_seconds: float) -> None:
 def _time_limit_reached(config, started_at: float) -> bool:
     limit = getattr(config, "limitMaxTime", 0) or 0
     return 0 < limit <= (time.monotonic() - started_at) / 60
+
+
+def segment_exceeds_media(
+    segment_end: int | None, media_duration: float | None, tolerance: float = 5.0
+) -> bool:
+    """平台分段总时长比实际媒体长时返回 True.
+
+    有些 AI 智慧课资源的分段按钮写的是原始时长(如 00:02:39), 但播放器实际加载的
+    renditions 只有 83 秒; 继续按分段末尾等会永远等不到, 必须按媒体真实结束判定.
+    """
+    if segment_end is None or not isinstance(media_duration, (int, float)):
+        return False
+    return media_duration > 0 and segment_end > media_duration + tolerance
 
 
 async def _wait_for_resource_completed(
@@ -437,6 +545,7 @@ async def get_video_state(page: Page) -> dict | None:
                         d: Number.isFinite(v.duration) ? v.duration : 0,
                         c: v.currentTime,
                         p: v.paused,
+                        e: v.ended,
                     }))
                     .sort((a, b) => b.d - a.d);
                 return list.length ? list[0] : null;
@@ -497,7 +606,8 @@ async def _play_if_paused(page: Page) -> bool:
             """() => {
                 const v = document.querySelector('video');
                 if (!v) return null;
-                if (v.paused) v.play().catch(() => {});
+                // 播完后 play() 会从头重播, 这里只恢复真正暂停中的视频
+                if (v.paused && !v.ended) v.play().catch(() => {});
                 return true;
             }"""
         )
@@ -553,8 +663,17 @@ async def watch_video_resource(
         结束=segment_end,
         复习模式=review_mode,
     )
+    media_duration = await get_video_duration(page)
+    media_mismatch = segment_exceeds_media(segment_end, media_duration)
+    if media_mismatch:
+        logger.warn(
+            f"分段时长 {segment_end}s 超过媒体实际时长 {float(media_duration):.0f}s, "
+            "按媒体播完判定该资源完成.",
+            shift=True,
+        )
     last_time = -1.0
     last_activity = time.monotonic()
+    last_complete_check = 0.0
     metadata_deadline = last_activity + VIDEO_READY_TIMEOUT_MS / 1000
     try:
         while True:
@@ -578,11 +697,31 @@ async def watch_video_resource(
                 复习模式=review_mode,
             )
 
+            state = await get_video_state(page)
+            ended = bool(state.get("e")) if state else False
+            now = time.monotonic()
+            if not review_mode and now - last_complete_check >= 5:
+                last_complete_check = now
+                # 平台可能在我们等待分段末尾期间就把它标成已完成, 及时退出避免死等
+                if await is_resource_completed(resource):
+                    logger.info("平台已标记该资源完成, 提前结束等待.")
+                    return True, False
+
             duration = None
             if segment_end is not None and current_time is not None:
                 if current_time >= segment_end - 1:
                     if not review_mode and not await _wait_for_resource_completed(page, resource):
                         logger.warn("视频分段已播完, 但页面尚未标记资源完成.", shift=True)
+                    return True, False
+                if media_mismatch and (
+                    ended
+                    or (
+                        isinstance(media_duration, (int, float))
+                        and current_time >= media_duration - 1
+                    )
+                ):
+                    if not review_mode:
+                        await _wait_for_resource_completed(page, resource)
                     return True, False
             else:
                 duration = await get_video_duration(page)
@@ -629,8 +768,7 @@ async def watch_video_resource(
                         pct = 0
                     show_course_progress(desc="复习进度:", cur_time=f"{pct}%")
 
-            state = await get_video_state(page)
-            if state and state.get("p"):
+            if state and state.get("p") and not state.get("e"):
                 await _play_video(page)
             if current_time is not None and abs(current_time - last_time) > 0.25:
                 last_time = current_time
@@ -796,8 +934,9 @@ async def run_ai_smart_course(
                 )
                 try:
                     await _load_home(page, home_url)
-                    if not await open_target(page, target):
-                        logger.warn(f"未找到子项目: {target.label}", shift=True)
+                    status = await open_target_status(page, target, home_url)
+                    if status != "opened":
+                        logger.warn(f"跳过非资源子项目: {target.label}", shift=True)
                         continue
                     resources = await list_required_resources(page)
                     if not resources:
@@ -878,6 +1017,9 @@ async def run_ai_smart_course(
 
     logger.info(f"ai-smart 待核对子项目: {len(pending)} 个")
     failed: list[AiSmartTarget] = []
+    # 「点开但没有资源区」的节点属于不确定项: 第二阶段的补齐可能还能查出东西,
+    # 不能因为第一遍跳过了就不再复核。
+    uncertain: list[AiSmartTarget] = []
     for index, target in enumerate(pending, 1):
         if _time_limit_reached(config, started_at):
             return CourseOutcome.TIME_LIMIT
@@ -891,9 +1033,14 @@ async def run_ai_smart_course(
         target_failed = False
         try:
             await _load_home(page, home_url)
-            if not await open_target(page, target):
+            status = await open_target_status(page, target, home_url)
+            if status == "not_found":
                 logger.warn(f"未找到子项目: {target.label}", shift=True)
                 failed.append(target)
+                continue
+            if status == "no_resources":
+                logger.warn(f"该知识点没有资源区(复习题类), 跳过: {target.label}", shift=True)
+                uncertain.append(target)
                 continue
             resources = await list_required_resources(page)
             if not resources:
@@ -954,7 +1101,13 @@ async def run_ai_smart_course(
         logger.warn(f"仍有 {len(failed)} 个 ai-smart 子项目未完成.", shift=True)
         for target in failed:
             logger.warn(f"- {target.label}", shift=True)
+        _record_run_summary(
+            {t.title for t in pending}, {t.title for t in failed}, {t.title for t in uncertain}
+        )
         return CourseOutcome.FAILED
     logger.info("ai-smart 课程全部必学资源已处理完成!", shift=True)
     logger.event("ai-smart 课程完成", 模式="学习")
+    _record_run_summary(
+        {t.title for t in pending}, set(), {t.title for t in uncertain}
+    )
     return CourseOutcome.COMPLETED

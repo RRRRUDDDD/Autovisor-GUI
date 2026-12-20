@@ -396,3 +396,17 @@ mod security_tests {
         let _ = fs::remove_dir_all(&outside);
     }
 }
+
+/// 播放窗口控制: status / show / hide / toggle
+#[tauri::command]
+pub async fn browser_window(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    action: String,
+) -> Result<serde_json::Value, AppError> {
+    let payload = serde_json::json!({ "action": action });
+    state
+        .backend
+        .post_json_async(Some(&app), "/api/window", &payload, 15)
+        .await
+}
